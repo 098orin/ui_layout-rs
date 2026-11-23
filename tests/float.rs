@@ -539,3 +539,69 @@ fn auto_width_float_shrinks_to_fit_its_content() {
     assert_eq!((float_box.width, float_box.height), (40.0, 20.0));
     assert!(approx_eq(block_box(&root).border_box.height, 20.0));
 }
+
+#[test]
+fn line_wrap_after_float_resets_current_x() {
+    // 左 float (100px幅) の右側に幅 150px のフラグメントを 5 つ配置。
+    // 行 1: 100-250, 250-400 (2つ) → 折り返し
+    // 行 2: 100-250, 250-400 (2つ) → 折り返し
+    // 行 3: 100-250 (1つ)
+    // current_x がリセットされないと、行 2 のスパンが 400..700 にずれる。
+    let inline = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(20.0),
+            ..Default::default()
+        },
+        vec![
+            fragment(150.0, 20.0),
+            fragment(150.0, 20.0),
+            fragment(150.0, 20.0),
+            fragment(150.0, 20.0),
+            fragment(150.0, 20.0),
+        ],
+    );
+    let mut root = root_with(400.0, vec![floated(100.0, 50.0, Float::Left), inline]);
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    let spans = &inline_box(node(&root, 1)).line_spans;
+    assert_eq!(spans.len(), 3, "expected 3 line spans (one per row)");
+
+    // 行 1
+    assert_eq!(spans[0].line_index, 0);
+    assert!(
+        (spans[0].x_range.start - 100.0).abs() <= 0.01,
+        "row 1 start should be at float's right edge, got {:?}",
+        spans[0].x_range
+    );
+    assert!(
+        (spans[0].x_range.end - 400.0).abs() <= 0.01,
+        "row 1 end should be 400.0, got {:?}",
+        spans[0].x_range
+    );
+    // 行 2
+    assert_eq!(spans[1].line_index, 1);
+    assert!(
+        (spans[1].x_range.start - 100.0).abs() <= 0.01,
+        "row 2 start should reset to float's right edge (100.0), got {:?}",
+        spans[1].x_range
+    );
+    assert!(
+        (spans[1].x_range.end - 400.0).abs() <= 0.01,
+        "row 2 end should be 400.0, got {:?}",
+        spans[1].x_range
+    );
+    // 行 3
+    assert_eq!(spans[2].line_index, 2);
+    assert!(
+        (spans[2].x_range.start - 100.0).abs() <= 0.01,
+        "row 3 start should reset to float's right edge (100.0), got {:?}",
+        spans[2].x_range
+    );
+    assert!(
+        (spans[2].x_range.end - 250.0).abs() <= 0.01,
+        "row 3 end should be 250.0, got {:?}",
+        spans[2].x_range
+    );
+}

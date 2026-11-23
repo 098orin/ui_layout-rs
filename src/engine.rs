@@ -1924,6 +1924,10 @@ impl LayoutEngine {
             space: Some(child_space),
             ..*base_ctx_for_child
         };
+        if child_is_inline {
+            let (line_start, _) = flow_space.avail_at(state.cursor.y);
+            state.cursor.x = state.cursor.x.max(line_start);
+        }
 
         let line_ctx_for_child = state.cursor.line_ctx();
 
@@ -4315,7 +4319,8 @@ impl LayoutEngine {
                     let (start, end) = space.avail_at(cursor_y);
                     line_origin = start;
                     cursor_x = start;
-                    line_start_x = current_x;
+                    current_x = start;
+                    line_start_x = start;
                     visual_line_start_x = start;
                     line_end = end;
                     if_first_of_line = true;
@@ -4344,7 +4349,8 @@ impl LayoutEngine {
                         let (start, end) = space.avail_at(cursor_y);
                         line_origin = start;
                         cursor_x = start;
-                        line_start_x = current_x;
+                        current_x = start;
+                        line_start_x = start;
                         visual_line_start_x = start;
                         line_end = end;
                     }
