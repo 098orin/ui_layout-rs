@@ -1406,11 +1406,28 @@ impl LayoutEngine {
                         .item_style
                         .align_self
                         .unwrap_or(node.style.align_items);
+                    let margins = self.resolve_margin(&child.style.spacing, base_ctx);
+                    let justify_stretches = matches!(justify, JustifyItems::Stretch)
+                        && margins.left.is_some()
+                        && margins.right.is_some();
+                    let align_stretches = matches!(align, AlignItems::Stretch)
+                        && margins.top.is_some()
+                        && margins.bottom.is_some();
 
-                    let assigned_width = (matches!(justify, JustifyItems::Stretch)
-                        && matches!(child.style.size.width, LengthOrAuto::Auto))
-                    .then_some(width);
-                    let assigned_height = (matches!(align, AlignItems::Stretch)
+                    let assigned_width = if matches!(child.style.size.width, LengthOrAuto::Auto) {
+                        Some(if justify_stretches {
+                            width
+                        } else {
+                            let mut intrinsic_ctx = (*base_ctx).clone();
+                            intrinsic_ctx.containing_block_width = Some(width);
+                            intrinsic_ctx.available_width = Some(width);
+                            let intrinsic = self.intrinsic_widths_for_node(child, &intrinsic_ctx);
+                            intrinsic.max.min(intrinsic.min.max(width))
+                        })
+                    } else {
+                        None
+                    };
+                    let assigned_height = (align_stretches
                         && matches!(child.style.size.height, LengthOrAuto::Auto))
                     .then_some(height);
                     let child_ctx = InternalLayoutContext {
