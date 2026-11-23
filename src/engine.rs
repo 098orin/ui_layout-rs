@@ -101,6 +101,7 @@ struct GridItemSlot {
     row: usize,
     column_span: usize,
     row_span: usize,
+    intrinsic_min_width: f32,
     intrinsic_width: f32,
     intrinsic_height: f32,
 }
@@ -890,9 +891,9 @@ impl LayoutEngine {
             .max(0.0);
 
         let base_ctx = InternalLayoutContext {
-            containing_block_width: content_width_opt,
+            containing_block_width: content_width_opt.or(ctx.containing_block_width),
             containing_block_height: content_height_opt,
-            available_width: content_width_opt,
+            available_width: None,
             parent_assigned_border_width: None,
             parent_assigned_border_height: None,
             viewport_width: ctx.viewport_width,
@@ -935,9 +936,22 @@ impl LayoutEngine {
         node.items_buf = items;
 
         for slot in &mut slots {
-            let (width, height) =
-                self.measure_grid_item(node, &slot.item, &base_ctx, intrinsic_pass);
-            slot.intrinsic_width = width;
+            let mut measure_ctx = base_ctx.clone();
+            // Measure grid items at their intrinsic (shrink-to-fit) width
+            // rather than stretching to the container's content width.
+            // Otherwise `auto` tracks inflate to the full container width
+            // and starve `1fr` / `minmax(0px, 1fr)` tracks.
+            measure_ctx.available_width = None;
+            measure_ctx.containing_block_width = None;
+            let (width, height) = self.measure_grid_item(node, &slot.item, &measure_ctx, true);
+            (slot.intrinsic_min_width, slot.intrinsic_width) = match slot.item {
+                LayoutItem::Node(index) => {
+                    let child = node.children[index].node().unwrap();
+                    let widths = self.intrinsic_widths_for_node(child, &measure_ctx);
+                    (widths.min, widths.max)
+                }
+                _ => (width, width),
+            };
             slot.intrinsic_height = height;
         }
 
@@ -958,12 +972,15 @@ impl LayoutEngine {
             .max(node.style.grid_template_areas.len())
             .max(1);
 
-        let mut column_intrinsic = vec![0.0f32; column_count];
+        let mut column_intrinsic_min = vec![0.0f32; column_count];
+        let mut column_intrinsic_max = vec![0.0f32; column_count];
         let mut row_intrinsic = vec![0.0f32; row_count];
         for slot in &slots {
             if slot.column_span == 1 {
-                column_intrinsic[slot.column] =
-                    column_intrinsic[slot.column].max(slot.intrinsic_width);
+                column_intrinsic_min[slot.column] =
+                    column_intrinsic_min[slot.column].max(slot.intrinsic_min_width);
+                column_intrinsic_max[slot.column] =
+                    column_intrinsic_max[slot.column].max(slot.intrinsic_width);
             }
             if slot.row_span == 1 {
                 row_intrinsic[slot.row] = row_intrinsic[slot.row].max(slot.intrinsic_height);
@@ -973,9 +990,16 @@ impl LayoutEngine {
         let columns = resolve_grid_tracks(
             &columns,
             column_count,
-            content_width_opt,
+            if intrinsic_pass {
+                content_width_opt.or(ctx.containing_block_width)
+            } else {
+                content_width_opt
+                    .or(ctx.containing_block_width)
+                    .or(Some(self.viewport_width))
+            },
             column_gap,
-            &column_intrinsic,
+            &column_intrinsic_min,
+            &column_intrinsic_max,
             None,
             self.viewport_width,
             self.viewport_height,
@@ -985,6 +1009,7 @@ impl LayoutEngine {
             row_count,
             content_height_opt,
             row_gap,
+            &row_intrinsic,
             &row_intrinsic,
             if node.style.align_content == AlignContent::Stretch {
                 content_height_opt
@@ -1577,6 +1602,7 @@ impl LayoutEngine {
         let effective_available = ctx.available_width;
         let outbox_width = content_width_opt
             .or(effective_available)
+            .or(ctx.containing_block_width)
             .unwrap_or(self.viewport_width);
 
         let state = {
@@ -2669,22 +2695,22 @@ impl LayoutEngine {
 
         let (content_width_opt, content_height_opt) = content_size_opt;
 
-        let (children_main, children_cross) =
-            if !intrinsic_pass || content_width_opt.is_none() || content_height_opt.is_none() {
-                let base_ctx_for_children = InternalLayoutContext {
-                    containing_block_width: content_width_opt,
-                    containing_block_height: content_height_opt,
-                    available_width: None,
-                    parent_assigned_border_width: None,
-                    parent_assigned_border_height: None,
-                    viewport_width: ctx.viewport_width,
-                    viewport_height: ctx.viewport_height,
-                    ..Default::default()
-                };
-                self.layout_flex_children(node, axis, intrinsic_pass, &base_ctx_for_children)
+        let base_ctx_for_children = InternalLayoutContext {
+            containing_block_width: content_width_opt,
+            containing_block_height: content_height_opt,
+            available_width: if intrinsic_pass {
+                content_width_opt
             } else {
-                (0.0, 0.0)
-            };
+                None
+            },
+            parent_assigned_border_width: None,
+            parent_assigned_border_height: None,
+            viewport_width: ctx.viewport_width,
+            viewport_height: ctx.viewport_height,
+            ..Default::default()
+        };
+        let (children_main, children_cross) =
+            self.layout_flex_children(node, axis, intrinsic_pass, &base_ctx_for_children);
 
         let (mut children_width, mut children_height) = match axis {
             Axis::Horizontal => (children_main, children_cross),
@@ -2692,9 +2718,17 @@ impl LayoutEngine {
         };
 
         // Fallback to children size
-        let width_before_constraints = content_width_opt.unwrap_or(children_width);
+        let width_before_constraints = if intrinsic_pass {
+            children_width
+        } else {
+            content_width_opt.unwrap_or(children_width)
+        };
 
-        let height_before_constraints = content_height_opt.unwrap_or(children_height);
+        let height_before_constraints = if intrinsic_pass {
+            children_height
+        } else {
+            content_height_opt.unwrap_or(children_height)
+        };
 
         // Apply min/max (resolve padding/border early for box-sizing adjustment)
         let flex_padding = self.resolve_padding(&node.style.spacing, ctx);
@@ -4937,6 +4971,7 @@ fn build_grid_slots(
             row: placed_row,
             column_span,
             row_span,
+            intrinsic_min_width: 0.0,
             intrinsic_width: 0.0,
             intrinsic_height: 0.0,
         });
@@ -5148,7 +5183,8 @@ fn resolve_grid_tracks(
     count: usize,
     available: Option<f32>,
     gap: f32,
-    intrinsic: &[f32],
+    intrinsic_min: &[f32],
+    intrinsic_max: &[f32],
     implicit_fallback: Option<f32>,
     viewport_width: f32,
     viewport_height: f32,
@@ -5161,10 +5197,18 @@ fn resolve_grid_tracks(
             GridTrack::Breadth(breadth) => {
                 sizes[index] = breadth
                     .resolve_with(available, viewport_width, viewport_height)
-                    .unwrap_or(if is_implicit {
-                        implicit_fallback.unwrap_or(intrinsic[index])
-                    } else {
-                        intrinsic[index]
+                    .unwrap_or_else(|| {
+                        if matches!(breadth, LengthOrAuto::Auto) && available.is_some() {
+                            if is_implicit {
+                                implicit_fallback.unwrap_or(intrinsic_min[index])
+                            } else {
+                                intrinsic_min[index]
+                            }
+                        } else if is_implicit {
+                            implicit_fallback.unwrap_or(intrinsic_max[index])
+                        } else {
+                            intrinsic_max[index]
+                        }
                     })
                     .max(0.0);
             }
@@ -5172,9 +5216,9 @@ fn resolve_grid_tracks(
                 flex_total += factor.max(0.0);
                 if available.is_none() {
                     sizes[index] = if is_implicit {
-                        implicit_fallback.unwrap_or(intrinsic[index])
+                        implicit_fallback.unwrap_or(intrinsic_max[index])
                     } else {
-                        intrinsic[index]
+                        intrinsic_max[index]
                     };
                 }
             }
@@ -5185,9 +5229,9 @@ fn resolve_grid_tracks(
                 flex_total += factor;
                 sizes[index] = minimum.max(if available.is_none() {
                     if is_implicit {
-                        implicit_fallback.unwrap_or(intrinsic[index])
+                        implicit_fallback.unwrap_or(intrinsic_max[index])
                     } else {
-                        intrinsic[index]
+                        intrinsic_max[index]
                     }
                 } else {
                     0.0
@@ -5197,15 +5241,15 @@ fn resolve_grid_tracks(
                         GridTrack::Breadth(breadth) => breadth
                             .resolve_with(available, viewport_width, viewport_height)
                             .unwrap_or(if is_implicit {
-                                implicit_fallback.unwrap_or(intrinsic[index])
+                                implicit_fallback.unwrap_or(intrinsic_max[index])
                             } else {
-                                intrinsic[index]
+                                intrinsic_max[index]
                             }),
                         _ => {
                             if is_implicit {
-                                implicit_fallback.unwrap_or(intrinsic[index])
+                                implicit_fallback.unwrap_or(intrinsic_max[index])
                             } else {
-                                intrinsic[index]
+                                intrinsic_max[index]
                             }
                         }
                     }
@@ -5213,6 +5257,36 @@ fn resolve_grid_tracks(
                 }
             }
             GridTrack::Repeat(_, _) => unreachable!("grid repeats must be expanded first"),
+        }
+    }
+
+    // Grow auto tracks from their minimum contribution toward max-content,
+    // without consuming more than the definite space left in the grid.
+    if let Some(available) = available {
+        let gaps = gap * count.saturating_sub(1) as f32;
+        let mut remaining = (available - gaps - sizes.iter().sum::<f32>()).max(0.0);
+        let mut auto_tracks = (0..count)
+            .filter(|index| {
+                matches!(
+                    explicit.get(*index).cloned().unwrap_or_default(),
+                    GridTrack::Breadth(LengthOrAuto::Auto)
+                )
+            })
+            .collect::<Vec<_>>();
+
+        while remaining > f32::EPSILON && !auto_tracks.is_empty() {
+            let share = remaining / auto_tracks.len() as f32;
+            let mut used = 0.0;
+            auto_tracks.retain(|index| {
+                let growth = (intrinsic_max[*index] - sizes[*index]).max(0.0).min(share);
+                sizes[*index] += growth;
+                used += growth;
+                intrinsic_max[*index] - sizes[*index] > f32::EPSILON
+            });
+            if used <= f32::EPSILON {
+                break;
+            }
+            remaining -= used;
         }
     }
 
@@ -5499,6 +5573,9 @@ fn create_box_model(
         right: br,
         bottom: bb,
     } = border_edge;
+
+    let content_width = content_width.max(0.0);
+    let content_height = content_height.max(0.0);
 
     let border_box = Rect {
         x: 0.0,

@@ -47,6 +47,73 @@ fn fraction_tracks_share_remaining_width() {
 }
 
 #[test]
+fn auto_track_keeps_linked_japanese_welcome_text_at_intrinsic_width() {
+    let style = grid_container(700.0, vec![GridTrack::default(), GridTrack::Flex(1.0)]);
+
+    let linked_text = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(36.0),
+            ..Default::default()
+        },
+        [fragment(201.6, 36.0)],
+    );
+    let welcome = LayoutNode::with_children(
+        Style::default(),
+        vec![
+            LayoutChild::from(linked_text),
+            LayoutChild::from(fragment(172.8, 36.0)),
+        ],
+    );
+    let mut root = LayoutNode::with_children(style, [welcome, new_child_auto(20.0)]);
+
+    LayoutEngine::layout(&mut root, 700.0, 800.0);
+
+    let welcome = node(&root, 0);
+    assert!(
+        approx_eq(block_box(welcome).content_box.width, 374.4),
+        "welcome width should match linked text intrinsic width, got {}",
+        block_box(welcome).content_box.width
+    );
+    assert!(approx_eq(block_box(welcome).border_box.x, 0.0));
+    assert!(approx_eq(block_box(node(&root, 1)).border_box.x, 374.4));
+    match &node(welcome, 0).layout_box {
+        LayoutBox::InlineBox(inline) => assert_eq!(inline.line_spans.len(), 1),
+        _ => panic!("linked heading text should remain an inline box"),
+    }
+    let trailing_text = welcome.children[1].fragment().unwrap();
+    assert!(approx_eq(trailing_text.placement.offset.0, 201.6));
+    assert!(approx_eq(trailing_text.placement.offset.1, 0.0));
+}
+
+#[test]
+fn auto_track_shrinks_to_available_space_before_flexible_track() {
+    let style = grid_container(300.0, vec![GridTrack::default(), GridTrack::Flex(1.0)]);
+    let linked_text = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(36.0),
+            ..Default::default()
+        },
+        [fragment(201.6, 36.0)],
+    );
+    let welcome = LayoutNode::with_children(
+        Style::default(),
+        vec![
+            LayoutChild::from(linked_text),
+            LayoutChild::from(fragment(172.8, 36.0)),
+        ],
+    );
+    let mut root = LayoutNode::with_children(style, [welcome, new_child_auto(20.0)]);
+
+    LayoutEngine::layout(&mut root, 700.0, 800.0);
+
+    assert!(approx_eq(block_box(node(&root, 0)).border_box.width, 300.0));
+    assert!(approx_eq(block_box(node(&root, 1)).border_box.x, 300.0));
+    assert!(approx_eq(block_box(node(&root, 1)).border_box.width, 0.0));
+}
+
+#[test]
 fn auto_placement_fills_rows_in_source_order() {
     let mut style = grid_container(
         200.0,
@@ -426,6 +493,34 @@ fn justify_items_stretch_fills_grid_area() {
     assert_eq!(
         block_box(node(&root, 0)).border_box,
         rect(0.0, 0.0, 100.0, 20.0)
+    );
+}
+
+#[test]
+fn non_stretch_alignment_fit_sizes_auto_grid_item() {
+    let mut style = grid_container(
+        100.0,
+        vec![GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0)))],
+    );
+    style.size.height = LengthOrAuto::Length(Length::Px(100.0));
+    style.grid_template_rows = vec![GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0)))];
+    style.justify_items = JustifyItems::Center;
+    style.align_items = AlignItems::Center;
+
+    let item = LayoutNode::with_children(
+        Style {
+            line_height: Length::Px(30.0),
+            ..Default::default()
+        },
+        [fragment(40.0, 30.0)],
+    );
+    let mut root = LayoutNode::with_children(style, [item]);
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(
+        block_box(node(&root, 0)).border_box,
+        rect(30.0, 35.0, 40.0, 30.0)
     );
 }
 
