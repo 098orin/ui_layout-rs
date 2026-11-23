@@ -7,6 +7,17 @@ and this project loosely follows Semantic Versioning.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+* Grid auto tracks: size between intrinsic min-content and max-content, growing toward max-content up to the available definite space without starving `1fr`/`minmax(0px, 1fr)` tracks.
+
+### Fixed
+
+* Grid items: only apply `justify-items`/`align-items` stretch when both opposite margins are definite; otherwise auto-sized items fit to their intrinsic size.
+* Inline flow: reset `current_x` at line start after wrapping past floats, so subsequent lines begin at the float's right edge instead of drifting.
+
 ## [0.13.1]
 
 ### Fixed
