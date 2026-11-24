@@ -7,7 +7,7 @@ and this project loosely follows Semantic Versioning.
 
 ---
 
-## [Unreleased]
+## [0.13.2]
 
 ### Added
 
