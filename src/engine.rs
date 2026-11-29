@@ -1806,6 +1806,7 @@ impl LayoutEngine {
             line_ctx_for_child,
             state.cursor.line_index,
             line_height,
+            state.accum.pending_advance,
             outbox_width,
             space,
         );
@@ -2131,7 +2132,11 @@ impl LayoutEngine {
             );
         }
 
-        if child_is_inline {
+        // Only text-level inline boxes contribute to the line height here.
+        // An atomic inline (an inline-block, for instance) affects the line
+        // through `pending_advance`, and its full height must not be reused as
+        // the height of the next text line.
+        if child_is_inline && child_node.style.display.inner() == Some(InnerDisplay::Flow) {
             for line_box in child_node.layout_box.iter() {
                 state.accum.max_inline_line_height = state
                     .accum
@@ -4379,14 +4384,22 @@ impl LayoutEngine {
         }
     }
 
+    /// Lays out inline fragments, wrapping and breaking lines.
+    ///
+    /// `line_used` is the height already taken by other inline-level content on
+    /// the current line (an atomic inline-block, for instance). A line box is
+    /// as tall as its tallest inline content (CSS 2.1 §10.8), so a line break
+    /// advances past both `line_height` and `line_used`.
     fn flow_fragments(
         fragments: &mut Vec<&mut FragmentNode>,
         line_ctx: LineContext,
         line_index: usize,
         line_height: f32,
+        line_used: f32,
         _outbox_width: f32,
         space: &FloatSpaceState,
     ) -> (Vec<LineSpan>, LineContext, usize) {
+        let mut line_used = line_used;
         let mut cursor_x = line_ctx.end_pos.0;
         let mut cursor_y = line_ctx.end_pos.1;
 
@@ -4431,7 +4444,8 @@ impl LayoutEngine {
                         line_index,
                     };
 
-                    cursor_y += line_height;
+                    cursor_y += line_height.max(line_used);
+                    line_used = 0.0;
                     line_index += 1;
                     let (start, end) = space.avail_at(cursor_y);
                     line_origin = start;
@@ -4461,7 +4475,8 @@ impl LayoutEngine {
                             );
                         }
 
-                        cursor_y += line_height;
+                        cursor_y += line_height.max(line_used);
+                        line_used = 0.0;
                         line_index += 1;
                         let (start, end) = space.avail_at(cursor_y);
                         line_origin = start;
@@ -4479,6 +4494,7 @@ impl LayoutEngine {
 
                     cursor_x += fragment_item.width;
                     current_x += fragment_item.width;
+                    line_used = line_used.max(fragment_item.height);
                     if_first_of_line = false;
                 }
             }
@@ -5601,6 +5617,7 @@ fn flow_fragment_range(
         line_ctx,
         line_index,
         line_height,
+        0.0,
         outbox_width,
         &FloatSpaceState::fresh(outbox_width),
     );
