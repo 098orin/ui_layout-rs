@@ -2042,8 +2042,7 @@ impl LayoutEngine {
             // Inline-block (FlowRoot) is an atomic inline-level box but keeps
             // block-style vertical margins: shift down by margin_top.
             if child_node.style.display.inner() == Some(InnerDisplay::FlowRoot) {
-                let effective_top = top.unwrap_or_default()
-                    .max(updated_line_ctx.margin_start)
+                let effective_top = top.unwrap_or_default().max(updated_line_ctx.margin_start)
                     + state.accum.prev_child_margin;
                 let effective_bottom = bottom.unwrap_or_default().max(updated_line_ctx.margin_end);
 
@@ -2069,8 +2068,7 @@ impl LayoutEngine {
                 // border_bottom already includes effective_top from the shift
                 // above, so only effective_bottom needs to be added.
                 let child_bottom = border_bottom + effective_bottom;
-                state.accum.children_height =
-                    state.accum.children_height.max(child_bottom);
+                state.accum.children_height = state.accum.children_height.max(child_bottom);
                 // FlowRoot establishes a new BFC: its bottom margin does not
                 // collapse with the parent or following siblings.
                 state.accum.prev_child_margin = 0.0;
