@@ -560,3 +560,133 @@ fn inline_block_respects_explicit_width_with_nested_inline_child() {
         "inline(50x50 @0,0 [(0,0)])"
     );
 }
+
+// --- Atomic inline vertical margins ---
+
+fn atomic_inline(width: f32, height: f32, mt: f32, mb: f32) -> LayoutNode {
+    LayoutNode::new(Style {
+        display: Display::parse("inline-block").unwrap(),
+        size: SizeStyle {
+            width: LengthOrAuto::Length(Length::Px(width)),
+            height: LengthOrAuto::Length(Length::Px(height)),
+            ..Default::default()
+        },
+        spacing: Spacing {
+            margin_top: LengthOrAuto::Length(Length::Px(mt)),
+            margin_bottom: LengthOrAuto::Length(Length::Px(mb)),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+fn fixed_width_root(width: f32, children: Vec<LayoutNode>) -> LayoutNode {
+    LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(width)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        children,
+    )
+}
+
+#[test]
+fn atomic_inline_vertical_margins_advance_line_and_parent_height() {
+    let mut root = fixed_width_root(200.0, vec![atomic_inline(100.0, 40.0, 5.0, 7.0)]);
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ib = inline_box_model(node(&root, 0));
+    assert_eq!(
+        ib.border_box.y, 5.0,
+        "top margin offsets the atomic inline inside the line"
+    );
+    assert_eq!(ib.border_box.height, 40.0);
+    assert_eq!(
+        block_box(&root).content_box.height,
+        5.0 + 40.0 + 7.0,
+        "parent height includes both vertical margins"
+    );
+}
+
+#[test]
+fn atomic_inline_after_block_starts_below_block_bottom_margin() {
+    let mut root = fixed_width_root(
+        200.0,
+        vec![
+            block_child(50.0, 0.0, 10.0),
+            atomic_inline(40.0, 20.0, 3.0, 4.0),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ib = inline_box_model(node(&root, 1));
+    assert_eq!(
+        ib.border_box.y,
+        50.0 + 10.0 + 3.0,
+        "the preceding block's bottom margin separates the line"
+    );
+    assert_eq!(
+        block_box(&root).content_box.height,
+        50.0 + 10.0 + 3.0 + 20.0 + 4.0
+    );
+}
+
+#[test]
+fn multiple_atomic_inlines_advance_by_tallest_margin_box() {
+    let mut root = fixed_width_root(
+        400.0,
+        vec![
+            atomic_inline(50.0, 30.0, 2.0, 4.0),
+            atomic_inline(50.0, 20.0, 1.0, 1.0),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let first = inline_box_model(node(&root, 0));
+    let second = inline_box_model(node(&root, 1));
+    assert_eq!(first.border_box.y, 2.0);
+    assert_eq!(second.border_box.y, 1.0);
+    assert_eq!(second.border_box.x, 50.0);
+    assert_eq!(
+        block_box(&root).content_box.height,
+        (2.0 + 30.0 + 4.0_f32).max(1.0 + 20.0 + 1.0),
+        "the line advances by the tallest margin box, not the last one"
+    );
+}
+
+#[test]
+fn non_replaced_inline_vertical_margins_do_not_affect_line() {
+    let build = |mt: f32, mb: f32| {
+        let inline = LayoutNode::with_children(
+            Style {
+                display: Display::parse("inline").unwrap(),
+                spacing: Spacing {
+                    margin_top: LengthOrAuto::Length(Length::Px(mt)),
+                    margin_bottom: LengthOrAuto::Length(Length::Px(mb)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            vec![LayoutChild::from(fragment(50.0, 16.0))],
+        );
+        let mut root = fixed_width_root(200.0, vec![inline]);
+        LayoutEngine::layout(&mut root, 800.0, 600.0);
+        (
+            block_box(&root).content_box.height,
+            inline_box_model(node(&root, 0)).border_box.y,
+        )
+    };
+
+    let without = build(0.0, 0.0);
+    let with = build(10.0, 10.0);
+    assert_eq!(
+        with, without,
+        "vertical margins do not apply to non-replaced inline boxes"
+    );
+}
