@@ -735,8 +735,11 @@ fn block_custom_leaf_auto_size_shrink_wraps_to_child() {
     assert_eq!(b.content_box.height, 30.0);
 }
 
+/// Padding and border sit *outside* the replaced element's intrinsic content,
+/// exactly as they do for the same element laid out as an inline-block (CSS
+/// 2.1 §10.3.2: the intrinsic size is the content box).
 #[test]
-fn block_custom_leaf_padding_keeps_border_box_at_child_extent() {
+fn block_custom_leaf_padding_adds_to_child_extent() {
     let mut leaf = LayoutNode::with_children(
         Style {
             size: SizeStyle {
@@ -748,6 +751,8 @@ fn block_custom_leaf_padding_keeps_border_box_at_child_extent() {
                 padding_right: Length::Px(20.0),
                 padding_top: Length::Px(10.0),
                 padding_bottom: Length::Px(10.0),
+                border_left: Length::Px(1.0),
+                border_right: Length::Px(1.0),
                 ..Default::default()
             },
             ..Default::default()
@@ -761,11 +766,146 @@ fn block_custom_leaf_padding_keeps_border_box_at_child_extent() {
     LayoutEngine::layout(&mut leaf, 800.0, 600.0);
 
     let b = block_box(&leaf);
-    // Border box matches the child's intrinsic extent; padding sits inside.
-    assert_eq!(b.border_box.width, 80.0);
-    assert_eq!(b.border_box.height, 30.0);
+    // Border box = intrinsic content + padding + border; content stays 80x30.
+    assert_eq!(b.border_box.width, 122.0);
+    assert_eq!(b.border_box.height, 50.0);
+    assert_eq!(b.content_box.width, 80.0);
+    assert_eq!(b.content_box.height, 30.0);
+}
+
+/// A shrink-to-fit replaced-element leaf that is a flex item (e.g. a
+/// `<button>` in a flex row) keeps its intrinsic content height and adds its
+/// padding/border on top. Regression: subtracting `padding + border` from the
+/// child extent sized the content box to a sliver (a 19.2px label in a button
+/// with 8px padding + 1px border collapsed its content to 1.2px).
+#[test]
+fn flex_item_custom_leaf_auto_height_includes_padding_and_border() {
+    let leaf = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::FlowRoot,
+            },
+            size: SizeStyle {
+                auto_behavior: AutoSizeBehavior::ShrinkToFit,
+                ..Default::default()
+            },
+            spacing: Spacing {
+                padding_left: Length::Px(13.0),
+                padding_right: Length::Px(13.0),
+                padding_top: Length::Px(8.0),
+                padding_bottom: Length::Px(8.0),
+                border_left: Length::Px(1.0),
+                border_right: Length::Px(1.0),
+                border_top: Length::Px(1.0),
+                border_bottom: Length::Px(1.0),
+                margin_left: LengthOrAuto::Length(Length::Px(3.0)),
+                margin_top: LengthOrAuto::Length(Length::Px(3.0)),
+                margin_right: LengthOrAuto::Length(Length::Px(3.0)),
+                margin_bottom: LengthOrAuto::Length(Length::Px(3.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [custom_block(BlockBox {
+            width: 40.0,
+            height: 19.2,
+        })],
+    );
+    let mut root = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flex,
+            },
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [leaf],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let b = block_box(node(&root, 0));
+    assert_eq!(b.content_box.height, 19.2);
+    assert_eq!(b.border_box.height, 37.2);
     assert_eq!(b.content_box.width, 40.0);
-    assert_eq!(b.content_box.height, 10.0);
+    assert_eq!(b.border_box.width, 68.0);
+    // The flex line and container grow to hold the margin box.
+    assert_eq!(block_box(&root).content_box.height, 43.2);
+}
+
+/// Inline-level boxes that follow a block start below the block's bottom
+/// margin, and every box on that line shares the same origin. Regression: the
+/// margin was applied to the first box only, so a second inline button on the
+/// line sat `margin-bottom` higher than the first.
+#[test]
+fn inline_boxes_after_block_share_line_origin_below_bottom_margin() {
+    fn atomic_inline() -> LayoutNode {
+        LayoutNode::with_children(
+            Style {
+                display: Display::OutsideInner {
+                    outer: OuterDisplay::Inline,
+                    inner: InnerDisplay::FlowRoot,
+                },
+                size: SizeStyle {
+                    auto_behavior: AutoSizeBehavior::ShrinkToFit,
+                    ..Default::default()
+                },
+                spacing: Spacing {
+                    margin_left: LengthOrAuto::Length(Length::Px(3.0)),
+                    margin_top: LengthOrAuto::Length(Length::Px(3.0)),
+                    margin_right: LengthOrAuto::Length(Length::Px(3.0)),
+                    margin_bottom: LengthOrAuto::Length(Length::Px(3.0)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            [custom_block(BlockBox {
+                width: 60.0,
+                height: 19.2,
+            })],
+        )
+    }
+
+    let block = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Length(Length::Px(30.0)),
+                ..Default::default()
+            },
+            spacing: Spacing {
+                margin_bottom: LengthOrAuto::Length(Length::Px(10.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Vec::<LayoutChild>::new(),
+    );
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(20.0),
+            ..Default::default()
+        },
+        [block, atomic_inline(), atomic_inline()],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let first = inline_box_model(node(&root, 1)).border_box;
+    let second = inline_box_model(node(&root, 2)).border_box;
+    // Below the block (30) plus its bottom margin (10) plus the inline margin.
+    assert_eq!(first.y, 43.0);
+    assert_eq!(second.y, first.y);
 }
 
 #[test]
@@ -1360,10 +1500,7 @@ impl CustomLayouter for FloatWrapInlineWidget {
             });
             cx += w;
         }
-        let max_x = spans
-            .iter()
-            .map(|s| s.x_range.end)
-            .fold(0.0f32, f32::max);
+        let max_x = spans.iter().map(|s| s.x_range.end).fold(0.0f32, f32::max);
         let height = cy - start_y + ctx.line_height;
         LayoutBox::InlineBox(InlineBox {
             box_model: BoxModel::from(rect(start_x, start_y, max_x - start_x, height)),

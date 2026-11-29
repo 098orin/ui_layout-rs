@@ -1152,3 +1152,83 @@ fn flex_row_auto_height_includes_child_cross_margins() {
         container_height
     );
 }
+
+/// A definite cross-axis margin offsets the item from the line start and the
+/// line grows by the whole margin box. Regression: the item sat at the line
+/// origin, so a flex row's `margin-top` was only visible as extra space below.
+#[test]
+fn flex_row_cross_margin_offsets_item_from_line_start() {
+    let child = LayoutNode::new(Style {
+        size: SizeStyle {
+            width: LengthOrAuto::Length(Length::Px(20.0)),
+            height: LengthOrAuto::Length(Length::Px(30.0)),
+            ..Default::default()
+        },
+        spacing: Spacing {
+            margin_top: LengthOrAuto::Length(Length::Px(5.0)),
+            margin_bottom: LengthOrAuto::Length(Length::Px(5.0)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut root = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flex,
+            },
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                ..Default::default()
+            },
+            flex_direction: FlexDirection::Row,
+            ..Default::default()
+        },
+        [child],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 5.0);
+    assert_eq!(block_box(&root).content_box.height, 40.0);
+}
+
+/// `align-items: center` centers the margin box, so a definite `margin-top`
+/// still offsets the border box by that margin.
+#[test]
+fn flex_row_centered_item_keeps_cross_margin_offset() {
+    let child = LayoutNode::new(Style {
+        size: SizeStyle {
+            width: LengthOrAuto::Length(Length::Px(20.0)),
+            height: LengthOrAuto::Length(Length::Px(20.0)),
+            ..Default::default()
+        },
+        spacing: Spacing {
+            margin_top: LengthOrAuto::Length(Length::Px(10.0)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut root = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flex,
+            },
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Length(Length::Px(60.0)),
+                ..Default::default()
+            },
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            ..Default::default()
+        },
+        [child],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // (60 - (20 + 10)) / 2 = 15 of free space above the 10px margin.
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 25.0);
+}
