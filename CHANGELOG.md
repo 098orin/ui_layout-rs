@@ -7,6 +7,16 @@ and this project loosely follows Semantic Versioning.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+* Flex container: during intrinsic measurement, respect a definite size
+  from the containing block instead of reporting only the children's
+  size. This prevents an auto grid row (or other intrinsic ancestor)
+  from sizing too short and clipping/overflowing a flex container with a
+  declared height.
+
 ## [0.13.2]
 
 ### Added
