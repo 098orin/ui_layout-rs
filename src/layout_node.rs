@@ -1,9 +1,14 @@
-use crate::{
-    CustomChild, EMPTY_LINE_CONTEXT, LayoutBox, LayoutChild, LayoutItem, LineContext, Style,
-};
+use crate::{CustomChild, LayoutBox, LayoutChild, LayoutItem, LineContext, Style};
 
-/// (key, (layout_box, LineContext))
-type LayoutCache = (u32, (LayoutBox, LineContext));
+/// Per-pass layout cache.
+///
+/// Index `0` is used for intrinsic passes (`intrinsic_pass == true`), index
+/// `1` for final layout passes (`intrinsic_pass == false`). Keeping them
+/// separate prevents intrinsic results from polluting the final-pass cache
+/// slot, which would otherwise cause stale-entry collisions and incorrect
+/// results (e.g. flex_grow expansion not applied because intrinsic result was
+/// reused).
+type LayoutCache = [Option<(u32, (LayoutBox, LineContext))>; 2];
 
 /// A restore entry describing how to put a `display: contents` node's children
 /// back after the layout tree has been temporarily flattened.
@@ -51,7 +56,7 @@ impl LayoutNode {
             style,
             children: Vec::new(),
             layout_box: LayoutBox::default(),
-            layout_box_cache: (0, (LayoutBox::default(), EMPTY_LINE_CONTEXT)),
+            layout_box_cache: [None, None],
             items_buf: Vec::new(),
             flatten_restore: Vec::new(),
         }
@@ -69,7 +74,7 @@ impl LayoutNode {
             style,
             children,
             layout_box: LayoutBox::default(),
-            layout_box_cache: (0, (LayoutBox::default(), EMPTY_LINE_CONTEXT)),
+            layout_box_cache: [None, None],
             items_buf: Vec::new(),
             flatten_restore: Vec::new(),
         }

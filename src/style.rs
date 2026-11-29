@@ -1,7 +1,7 @@
 /// Represents the outer display type of a box.
 ///
 /// This corresponds to how the element participates in the parent formatting context.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum OuterDisplay {
     #[default]
     Block,
@@ -12,7 +12,7 @@ pub enum OuterDisplay {
 ///
 /// This defines how children are laid out inside the element.
 /// In CSS terms, this is the "inner display type".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum InnerDisplay {
     #[default]
     Flow,
@@ -52,7 +52,7 @@ pub enum InnerDisplay {
 /// let d = Display::parse("contents").unwrap();
 /// assert!(matches!(d, Display::Contents));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Display {
     /// Two-keyword form: outer + inner display types.
     OutsideInner {
@@ -338,7 +338,7 @@ impl Display {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FlexDirection {
     #[default]
     Row,
@@ -348,7 +348,7 @@ pub enum FlexDirection {
 }
 
 /// Controls whether flex items are forced onto one line or may wrap.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FlexWrap {
     #[default]
     NoWrap,
@@ -360,7 +360,7 @@ pub enum FlexWrap {
 ///
 /// Selects how [`Length::Round`] chooses between the two multiples of the
 /// rounding step that bracket the value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RoundingStrategy {
     /// Picks the multiple of the step closest to the value. Ties go to the
     /// upper multiple, i.e. the one closer to `+∞`.
@@ -401,6 +401,75 @@ pub enum Length {
         value: Box<Length>,
         step: Box<Length>,
     },
+}
+
+impl std::hash::Hash for Length {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Length::Px(v) => {
+                0u8.hash(state);
+                v.to_bits().hash(state);
+            }
+            Length::Percent(v) => {
+                1u8.hash(state);
+                v.to_bits().hash(state);
+            }
+            Length::Vw(v) => {
+                2u8.hash(state);
+                v.to_bits().hash(state);
+            }
+            Length::Vh(v) => {
+                3u8.hash(state);
+                v.to_bits().hash(state);
+            }
+            Length::Add(a, b) => {
+                4u8.hash(state);
+                a.hash(state);
+                b.hash(state);
+            }
+            Length::Sub(a, b) => {
+                5u8.hash(state);
+                a.hash(state);
+                b.hash(state);
+            }
+            Length::Mul(a, n) => {
+                6u8.hash(state);
+                a.hash(state);
+                n.to_bits().hash(state);
+            }
+            Length::Div(a, n) => {
+                7u8.hash(state);
+                a.hash(state);
+                n.to_bits().hash(state);
+            }
+            Length::Min(a, b) => {
+                8u8.hash(state);
+                a.hash(state);
+                b.hash(state);
+            }
+            Length::Max(a, b) => {
+                9u8.hash(state);
+                a.hash(state);
+                b.hash(state);
+            }
+            Length::Clamp { min, val, max } => {
+                10u8.hash(state);
+                min.hash(state);
+                val.hash(state);
+                max.hash(state);
+            }
+            Length::Round {
+                strategy,
+                value,
+                step,
+            } => {
+                11u8.hash(state);
+                strategy.hash(state);
+                value.hash(state);
+                step.hash(state);
+            }
+        }
+    }
 }
 
 impl Default for Length {
@@ -520,6 +589,20 @@ pub enum LengthOrAuto {
     Auto,
 }
 
+impl std::hash::Hash for LengthOrAuto {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            LengthOrAuto::Length(l) => {
+                0u8.hash(state);
+                l.hash(state);
+            }
+            LengthOrAuto::Auto => {
+                1u8.hash(state);
+            }
+        }
+    }
+}
+
 impl LengthOrAuto {
     /// Resolves a length value to pixels.
     ///
@@ -555,6 +638,16 @@ pub struct ItemStyle {
     pub justify_self: Option<JustifyItems>,
 }
 
+impl std::hash::Hash for ItemStyle {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.flex_grow.to_bits().hash(state);
+        self.flex_shrink.to_bits().hash(state);
+        self.flex_basis.hash(state);
+        self.align_self.hash(state);
+        self.justify_self.hash(state);
+    }
+}
+
 impl Default for ItemStyle {
     fn default() -> Self {
         ItemStyle {
@@ -570,7 +663,7 @@ impl Default for ItemStyle {
 /// How a block-level replaced element (a node wrapping exactly one
 /// [`LayoutChild::Custom`], e.g. `<button>/<img>/<input>`) resolves an
 /// `auto` width/height.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AutoSizeBehavior {
     /// Stretch to the containing block and fill the available space.
     #[default]
@@ -579,7 +672,7 @@ pub enum AutoSizeBehavior {
     ShrinkToFit,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Hash)]
 pub struct SizeStyle {
     pub width: LengthOrAuto,
     pub height: LengthOrAuto,
@@ -591,14 +684,14 @@ pub struct SizeStyle {
     pub auto_behavior: AutoSizeBehavior,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum BoxSizing {
     #[default]
     ContentBox,
     BorderBox,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Spacing {
     pub margin_top: LengthOrAuto,
     pub margin_bottom: LengthOrAuto,
@@ -635,7 +728,7 @@ impl Default for Spacing {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum JustifyContent {
     #[default]
     Start,
@@ -646,7 +739,7 @@ pub enum JustifyContent {
     SpaceEvenly,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AlignItems {
     Start,
     Center,
@@ -655,7 +748,7 @@ pub enum AlignItems {
     Stretch,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum JustifyItems {
     Start,
     Center,
@@ -665,7 +758,7 @@ pub enum JustifyItems {
 }
 
 /// Distributes flex lines along the cross axis of a multi-line container.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AlignContent {
     Start,
     Center,
@@ -696,7 +789,32 @@ impl Default for GridTrack {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl std::hash::Hash for GridTrack {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            GridTrack::Breadth(b) => {
+                0u8.hash(state);
+                b.hash(state);
+            }
+            GridTrack::Flex(f) => {
+                1u8.hash(state);
+                f.to_bits().hash(state);
+            }
+            GridTrack::MinMax(min, max) => {
+                2u8.hash(state);
+                min.hash(state);
+                max.hash(state);
+            }
+            GridTrack::Repeat(r, pattern) => {
+                3u8.hash(state);
+                r.hash(state);
+                pattern.hash(state);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GridRepeat {
     Count(usize),
     AutoFit,
@@ -704,7 +822,7 @@ pub enum GridRepeat {
 }
 
 /// Placement of a grid item on one axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct GridPlacement {
     /// One-based start line, or `None` for automatic placement.
     pub start: Option<usize>,
@@ -712,7 +830,7 @@ pub struct GridPlacement {
     pub end: GridPlacementEnd,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GridPlacementEnd {
     /// Span a number of tracks.
     Span(usize),
@@ -731,7 +849,7 @@ impl Default for GridPlacementEnd {
 
 /// Controls whether a box participates in normal flow and establishes a
 /// containing block for positioned descendants.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Position {
     #[default]
     Static,
@@ -749,7 +867,7 @@ impl Position {
 }
 
 /// Positioning mode and offsets used to place a box.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Hash)]
 pub struct PositionStyle {
     pub kind: Position,
     pub top: LengthOrAuto,
@@ -796,7 +914,7 @@ impl PercentCheck for LengthOrAuto {
 /// and line boxes are laid out as if the box were not there, though line boxes
 /// are shortened to avoid it), while the box itself is shifted to the
 /// requested edge of the containing block.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Float {
     /// The box is not floated (`float: none`).
     #[default]
@@ -809,7 +927,7 @@ pub enum Float {
 
 /// CSS `clear` property, forcing a block-level box to be placed below any
 /// floats on the requested side(s).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Clear {
     /// No clearance is requested (`clear: none`).
     #[default]
@@ -822,7 +940,7 @@ pub enum Clear {
     Both,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Hash)]
 pub struct Style {
     pub display: Display,
 
