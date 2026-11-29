@@ -2,43 +2,11 @@ mod common;
 use common::*;
 use ui_layout::*;
 
-fn border_box_of(n: &LayoutNode) -> Rect {
-    match &n.layout_box {
-        LayoutBox::BlockBox(b) => b.border_box,
-        LayoutBox::InlineBox(b) => b.box_model.border_box,
-        _ => panic!("expected a block or inline box"),
-    }
-}
-
 fn inline_box(n: &LayoutNode) -> &InlineBox {
     match &n.layout_box {
         LayoutBox::InlineBox(b) => b,
         _ => panic!("expected inline box"),
     }
-}
-
-fn floated(width: f32, height: f32, side: Float) -> LayoutNode {
-    LayoutNode::new(Style {
-        float: side,
-        size: SizeStyle {
-            width: Length::Px(width).into(),
-            height: Length::Px(height).into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
-}
-
-fn fixed_block(width: f32, height: f32, clear: Clear) -> LayoutNode {
-    LayoutNode::new(Style {
-        clear,
-        size: SizeStyle {
-            width: Length::Px(width).into(),
-            height: Length::Px(height).into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
 }
 
 fn root_with(width: f32, children: Vec<LayoutNode>) -> LayoutNode {

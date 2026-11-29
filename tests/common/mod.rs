@@ -128,3 +128,38 @@ pub fn custom_none(obj: impl CustomLayouter + 'static) -> LayoutChild {
 pub fn approx_eq(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
+
+/// Builds a floated leaf node with the given size and side.
+pub fn floated(width: f32, height: f32, side: Float) -> LayoutNode {
+    LayoutNode::new(Style {
+        float: side,
+        size: SizeStyle {
+            width: Length::Px(width).into(),
+            height: Length::Px(height).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+/// Builds a block leaf node with the given size and clear property.
+pub fn fixed_block(width: f32, height: f32, clear: Clear) -> LayoutNode {
+    LayoutNode::new(Style {
+        clear,
+        size: SizeStyle {
+            width: Length::Px(width).into(),
+            height: Length::Px(height).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+/// Returns the border box of a block or inline layout result.
+pub fn border_box_of(n: &LayoutNode) -> Rect {
+    match &n.layout_box {
+        LayoutBox::BlockBox(b) => b.border_box,
+        LayoutBox::InlineBox(b) => b.box_model.border_box,
+        _ => panic!("expected a block or inline box"),
+    }
+}
