@@ -7,7 +7,7 @@ and this project loosely follows Semantic Versioning.
 
 ---
 
-## [Unreleased]
+## [0.13.3]
 
 ### Fixed
 
@@ -26,6 +26,30 @@ and this project loosely follows Semantic Versioning.
   context, so margins do not collapse with the parent or siblings.
 * Flex custom objects keep their measured size and no longer stretch
   under `align-items: Stretch`.
+* Block replaced-element leaves (`AutoSizeBehavior::ShrinkToFit`, e.g. a
+  `<button>` blockified as a flex item) no longer subtract their own
+  padding and border from the measured child extent. The content box was
+  collapsing to `child extent - padding - border` (a 19.2px label in a
+  button with 8px padding and a 1px border became 1.2px tall); padding
+  and border now sit outside the intrinsic content, matching the same
+  element's inline-block layout.
+* Inline flow: content that follows a block starts below the block's
+  bottom margin, and every inline box on that line shares the same
+  origin. Previously the margin moved only the first inline box, so the
+  second button on a line sat `margin-bottom` higher than the first.
+* Atomic inline-blocks advance the line by their vertical margin box, so
+  the block after them clears `margin-bottom` instead of overlapping it.
+* Inline flow: a line box is as tall as its tallest inline content, so a
+  line break after an atomic inline continues below its margin box.
+  Previously the line advanced by `line-height` only, and following text
+  overlapped the inline-block.
+* Inline flow: an atomic inline's own height is no longer reused as the
+  height of the next text line, which added that much extra space below
+  the last line.
+* Flex containers: a definite cross-axis margin (for example `margin-top`
+  on a row item) now offsets the item within its flex line and is included
+  in the space `align-items` distributes. Previously the item sat at the
+  line start and the margin only appeared as extra space below it.
 
 ## [0.13.2]
 
