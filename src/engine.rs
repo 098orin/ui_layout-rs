@@ -1821,6 +1821,9 @@ impl LayoutEngine {
                 .max_by(f32::total_cmp)
                 .unwrap_or(0.0);
             state.accum.children_width = state.accum.children_width.max(max_span_width);
+            // `updated_line_ctx.end_pos.1` only advances past a line's strut when
+            // that line ends with a wrap/line-break, so add the strut once here
+            // to cover the final line's height (CSS 2.1 §10.8).
             state.accum.children_height = state
                 .accum
                 .children_height
@@ -5831,6 +5834,13 @@ fn collect_inline_spans_from_child(
     line_span_buf: &mut Vec<LineSpan>,
 ) {
     if let LayoutBox::InlineBox(child_inline) = &child_node.layout_box {
+        // Atomic inlines (FlowRoot: inline-block, replaced elements) carry no
+        // text line spans; their line span is a synthetic full-width span created
+        // for layout bookkeeping, not actual text content. Collecting it would
+        // make the parent appear to have text content and suppress the strut.
+        if child_node.style.display.inner() == Some(InnerDisplay::FlowRoot) {
+            return;
+        }
         let x_offset = line_ctx_for_child.current_x;
 
         for child_span in &child_inline.line_spans {
@@ -5870,6 +5880,9 @@ fn compute_inline_extent(
     } else if cursor_y > child_bottom {
         cursor_y
     } else if cursor_y == child_bottom {
+        // HEAD behavior: a line box carries the strut only when the child
+        // contributes line spans; an atomic inline carries none, so the strut
+        // cannot come from its spans here.
         let has_line_spans = match &child_node.layout_box {
             LayoutBox::InlineBox(b) => !b.line_spans.is_empty(),
             _ => false,
@@ -5880,7 +5893,11 @@ fn compute_inline_extent(
             child_bottom
         }
     } else {
-        child_bottom
+        // cursor_y < child_bottom: the line's top is above the child's bottom,
+        // so the line box must still be at least `cursor_y + strut` tall even
+        // when the only content is an atomic inline with no line spans
+        // (CSS 2.1 §10.8).
+        child_bottom.max(cursor_y + max_inline_line_height)
     }
 }
 

@@ -7,6 +7,17 @@ and this project loosely follows Semantic Versioning.
 
 ---
 
+## [0.13.4]
+
+### Fixed
+
+* Strut (CSS 2.1 §10.8): an atomic inline shorter than the line-height now
+  produces a line-height-tall line box instead of collapsing to its own
+  content height. `collect_inline_spans_from_child` skips FlowRoot children
+  so their synthetic line span no longer suppresses the strut, and
+  `compute_inline_extent` applies `cursor_y + strut` when the line top sits
+  above the child's bottom.
+
 ## [0.13.3]
 
 ### Fixed

@@ -731,3 +731,105 @@ fn line_break_after_atomic_inline_starts_below_its_margin_box() {
         margin_box_bottom + text_line_height
     );
 }
+
+// --- Strut regression tests (CSS 2.1 §10.8) ---
+
+#[test]
+fn atomic_inline_shorter_than_strut_gets_strut_height() {
+    // An atomic inline shorter than line-height still produces a line-height-tall
+    // line box: the block container's strut is included even though the atomic
+    // inline carries no line spans.
+    let mut root = fixed_width_root(
+        200.0,
+        vec![atomic_inline(16.0, 10.0, 0.0, 0.0)],
+    );
+    root.style.line_height = Length::Px(40.0);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(block_box(&root).content_box.height, 40.0);
+}
+
+#[test]
+fn atomic_inline_taller_than_strut_gets_own_height() {
+    // When the atomic inline is taller than the strut, its own height wins.
+    let mut root = fixed_width_root(
+        200.0,
+        vec![atomic_inline(16.0, 60.0, 0.0, 0.0)],
+    );
+    root.style.line_height = Length::Px(40.0);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(block_box(&root).content_box.height, 60.0);
+}
+
+#[test]
+fn inline_wrapper_with_short_atomic_inline_gets_strut_height() {
+    // An inline wrapper whose only child is a short atomic inline must still
+    // be strut-tall. The atomic inline contributes no line spans, so the
+    // strut cannot come from spans; it comes from the container itself.
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(40.0),
+            ..Default::default()
+        },
+        vec![LayoutNode::with_children(
+            Style {
+                display: Display::parse("inline").unwrap(),
+                line_height: Length::Px(40.0),
+                ..Default::default()
+            },
+            vec![atomic_inline(16.0, 10.0, 0.0, 0.0)],
+        )],
+    );
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(block_box(&root).content_box.height, 40.0);
+}
+
+/// An inline-level custom object that returns an inline box with no line
+/// spans (like a replaced element / CustomNodeBridge).
+#[derive(Debug)]
+struct ShortCustomWidget;
+
+impl CustomLayouter for ShortCustomWidget {
+    fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
+        let (x, y) = ctx.start_pos;
+        LayoutBox::InlineBox(InlineBox {
+            box_model: BoxModel::from(rect(x, y, 16.0, 10.0)),
+            line_spans: vec![],
+        })
+    }
+
+    fn measure(&self, _ctx: &LayoutContext) -> MeasureResult {
+        MeasureResult {
+            width: 16.0,
+            height: 10.0,
+        }
+    }
+}
+
+#[test]
+fn custom_node_shorter_than_strut_gets_strut_height() {
+    // A replaced element (custom node) shorter than line-height must not
+    // collapse the line box to its own content height.
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(40.0),
+            ..Default::default()
+        },
+        vec![custom_inline(ShortCustomWidget)],
+    );
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(block_box(&root).content_box.height, 40.0);
+}
