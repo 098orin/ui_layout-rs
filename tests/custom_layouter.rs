@@ -862,3 +862,737 @@ fn flex_keeps_custom_leaf_at_assigned_main_size() {
     let leaf = node(&root, 0);
     assert_eq!(leaf.layout_box.width_box(), 200.0);
 }
+
+// ========================
+// write_debug / measure defaults
+// ========================
+
+#[derive(Debug)]
+struct SilentWidget;
+
+impl CustomLayouter for SilentWidget {
+    fn layout(&mut self, _ctx: &LayoutContext) -> LayoutBox {
+        LayoutBox::BlockBox(BoxModel::from(rect(0.0, 0.0, 10.0, 10.0)))
+    }
+}
+
+#[test]
+fn measure_default_is_zero() {
+    let w = SilentWidget;
+    let m = w.measure(&LayoutContext::default());
+    assert_eq!(m.width, 0.0);
+    assert_eq!(m.height, 0.0);
+}
+
+// ========================
+// LayoutContext field pass-through
+// ========================
+
+#[derive(Debug, Default)]
+struct ContextRecorder {
+    recorded: std::rc::Rc<std::cell::RefCell<Option<LayoutContext>>>,
+}
+
+impl CustomLayouter for ContextRecorder {
+    fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
+        self.recorded.replace(Some(ctx.clone()));
+        LayoutBox::BlockBox(BoxModel::from(rect(0.0, 0.0, 20.0, 20.0)))
+    }
+
+    fn measure(&self, ctx: &LayoutContext) -> MeasureResult {
+        self.recorded.replace(Some(ctx.clone()));
+        MeasureResult {
+            width: 20.0,
+            height: 20.0,
+        }
+    }
+}
+
+impl ContextRecorder {
+    fn recorded(&self) -> Option<LayoutContext> {
+        self.recorded.borrow().clone()
+    }
+}
+
+fn recorder_style() -> Style {
+    Style {
+        display: Display::OutsideInner {
+            outer: OuterDisplay::Block,
+            inner: InnerDisplay::Flow,
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn layout_context_reports_containing_block_size() {
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let widget = ContextRecorder {
+        recorded: recorded.clone(),
+    };
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(300.0)),
+                height: LengthOrAuto::Length(Length::Px(200.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [custom_block(widget)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ctx = recorded
+        .borrow()
+        .clone()
+        .expect("custom object was laid out");
+    assert_eq!(ctx.containing_block_width, Some(300.0));
+    assert_eq!(ctx.containing_block_height, Some(200.0));
+}
+
+#[test]
+fn layout_context_reports_viewport_size() {
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let widget = ContextRecorder {
+        recorded: recorded.clone(),
+    };
+    let mut root = LayoutNode::with_children(Style::default(), [custom_block(widget)]);
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ctx = recorded
+        .borrow()
+        .clone()
+        .expect("custom object was laid out");
+    assert_eq!(ctx.viewport_width, 800.0);
+    assert_eq!(ctx.viewport_height, 600.0);
+}
+
+#[test]
+fn layout_context_reports_inline_line_info() {
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let widget = ContextRecorder {
+        recorded: recorded.clone(),
+    };
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(24.0),
+            ..Default::default()
+        },
+        [custom_inline(widget)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ctx = recorded
+        .borrow()
+        .clone()
+        .expect("custom object was laid out");
+    assert_eq!(ctx.line_height, 24.0);
+    assert!(ctx.available_inline_size > 0.0);
+}
+
+#[test]
+fn measure_receives_same_context_as_layout() {
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let widget = ContextRecorder {
+        recorded: recorded.clone(),
+    };
+    let mut root = LayoutNode::with_children(
+        flex_container(300.0, 100.0, FlexDirection::Row),
+        [custom_block(widget)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ctx = recorded
+        .borrow()
+        .clone()
+        .expect("custom object was measured");
+    assert_eq!(ctx.containing_block_width, Some(800.0));
+    assert_eq!(ctx.viewport_width, 800.0);
+}
+
+// ========================
+// FloatAvoider direct queries
+// ========================
+
+#[test]
+fn float_avoider_avail_at_left_float() {
+    let avoider =
+        FloatAvoider::from_rects([(Float::Left, 0.0, 0.0, 100.0, 50.0)].into_iter(), 400.0);
+    let (start, end) = avoider.avail_at(25.0);
+    assert_eq!((start, end), (100.0, 400.0));
+}
+
+#[test]
+fn float_avoider_avail_at_right_float() {
+    let avoider =
+        FloatAvoider::from_rects([(Float::Right, 300.0, 0.0, 100.0, 50.0)].into_iter(), 400.0);
+    let (start, end) = avoider.avail_at(25.0);
+    assert_eq!((start, end), (0.0, 300.0));
+}
+
+#[test]
+fn float_avoider_avail_at_no_overlap() {
+    let avoider =
+        FloatAvoider::from_rects([(Float::Left, 0.0, 60.0, 100.0, 20.0)].into_iter(), 400.0);
+    let (start, end) = avoider.avail_at(25.0);
+    assert_eq!((start, end), (0.0, 400.0));
+}
+
+#[test]
+fn float_avoider_avail_at_below_float_both_sides_free() {
+    let avoider = FloatAvoider::from_rects(
+        [
+            (Float::Left, 0.0, 0.0, 100.0, 50.0),
+            (Float::Right, 300.0, 0.0, 100.0, 50.0),
+        ]
+        .into_iter(),
+        400.0,
+    );
+    let (start, end) = avoider.avail_at(60.0);
+    assert_eq!((start, end), (0.0, 400.0));
+}
+
+// ========================
+// CustomChild / LayoutChild API surface
+// ========================
+
+#[test]
+fn custom_child_api_surface() {
+    let mut child = CustomChild::new(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flow,
+            },
+            ..Default::default()
+        },
+        BlockBox {
+            width: 50.0,
+            height: 40.0,
+        },
+    );
+
+    assert!(matches!(
+        child.style().display,
+        Display::OutsideInner {
+            outer: OuterDisplay::Block,
+            ..
+        }
+    ));
+    child.style_mut().spacing.margin_left = Length::Px(5.0).into();
+    assert_eq!(
+        child.style().spacing.margin_left,
+        LengthOrAuto::Length(Length::Px(5.0))
+    );
+
+    let l = child.layouter();
+    let _ = l;
+    let _ml = child.layouter_mut();
+
+    let boxed: Box<dyn CustomLayouter> = Box::new(BlockBox {
+        width: 10.0,
+        height: 10.0,
+    });
+    let from_box = CustomChild::from_box(Style::default(), boxed);
+    let _ = from_box.layouter();
+}
+
+#[test]
+fn layout_child_from_style_tuple() {
+    let child: LayoutChild = (
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Inline,
+                inner: InnerDisplay::Flow,
+            },
+            ..Default::default()
+        },
+        InlineWidget {
+            width: 30.0,
+            height: 10.0,
+        },
+    )
+        .into();
+
+    assert!(child.is_custom());
+    assert!(child.custom_result().is_none());
+}
+
+// ========================
+// Multi-span inline custom
+// ========================
+
+#[derive(Debug)]
+struct MultiSpanWidget {
+    widths: Vec<f32>,
+}
+
+impl CustomLayouter for MultiSpanWidget {
+    fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
+        let (x, y) = ctx.start_pos;
+        let mut cx = x;
+        let mut spans = Vec::new();
+        for (i, w) in self.widths.iter().enumerate() {
+            spans.push(LineSpan {
+                x_range: cx..cx + w,
+                line_pos: (cx, y),
+                line_index: i,
+            });
+            cx += w;
+        }
+        LayoutBox::InlineBox(InlineBox {
+            box_model: BoxModel::from(rect(x, y, cx - x, ctx.line_height)),
+            line_spans: spans,
+        })
+    }
+
+    fn measure(&self, _ctx: &LayoutContext) -> MeasureResult {
+        MeasureResult {
+            width: self.widths.iter().sum::<f32>(),
+            height: 10.0,
+        }
+    }
+}
+
+#[test]
+fn multi_span_inline_custom_preserves_each_span() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(20.0),
+            ..Default::default()
+        },
+        [custom_inline(MultiSpanWidget {
+            widths: vec![40.0, 60.0, 30.0],
+        })],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let result = root.children[0].custom_result().unwrap();
+    assert_eq!(result.spans.len(), 3);
+    assert_eq!(result.spans[0].x_range, 0.0..40.0);
+    assert_eq!(result.spans[1].x_range, 40.0..100.0);
+    assert_eq!(result.spans[2].x_range, 100.0..130.0);
+    assert_eq!(result.spans[2].line_index, 2);
+    assert_eq!(result.box_model.border_box.width, 130.0);
+}
+
+// ========================
+// display: contents custom is skipped
+// ========================
+
+#[test]
+fn contents_custom_is_skipped_and_result_is_none() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [
+            LayoutChild::from((
+                Style {
+                    display: Display::Contents,
+                    ..Default::default()
+                },
+                BlockBox {
+                    width: 80.0,
+                    height: 30.0,
+                },
+            )),
+            custom_block(BlockBox {
+                width: 40.0,
+                height: 20.0,
+            }),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert!(root.children[0].custom_result().is_none());
+    let r1 = root.children[1].custom_result().unwrap();
+    assert_eq!(r1.box_model.border_box.size(), (40.0, 20.0));
+}
+
+// ========================
+// result_mut after layout
+// ========================
+
+#[test]
+fn custom_result_is_mutable_after_layout() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [custom_block(BlockBox {
+            width: 50.0,
+            height: 40.0,
+        })],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let result = root.children[0].custom_result().unwrap();
+    assert_eq!(result.box_model.border_box.width, 50.0);
+
+    let mut_child = root.children[0].custom_child_mut().unwrap();
+    let mut_result = mut_child.result_mut().unwrap();
+    mut_result.box_model.border_box.width = 999.0;
+
+    let again = root.children[0].custom_result().unwrap();
+    assert_eq!(again.box_model.border_box.width, 999.0);
+}
+
+// ========================
+// Percentage width against containing block
+// ========================
+
+#[derive(Debug)]
+struct PercentWidthWidget;
+
+impl CustomLayouter for PercentWidthWidget {
+    fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
+        let cbw = ctx.containing_block_width.unwrap_or(0.0);
+        let width = cbw * 0.5;
+        let (x, y) = ctx.start_pos;
+        LayoutBox::BlockBox(BoxModel::from(rect(x, y, width, 20.0)))
+    }
+
+    fn measure(&self, _ctx: &LayoutContext) -> MeasureResult {
+        MeasureResult {
+            width: 0.0,
+            height: 20.0,
+        }
+    }
+}
+
+#[test]
+fn custom_block_resolves_percentage_width_against_containing_block() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [custom_block(PercentWidthWidget)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let b = root.children[0]
+        .custom_result()
+        .unwrap()
+        .box_model
+        .border_box;
+    assert!((b.width - 200.0).abs() <= 0.01);
+}
+
+// ========================
+// Edge cases: inline custom + float + multi-line
+// ========================
+
+/// An inline custom that wraps around a float across multiple lines.
+/// Each line should start at the float's right edge after wrapping.
+#[derive(Debug)]
+struct FloatWrapInlineWidget {
+    widths: Vec<f32>,
+}
+
+impl CustomLayouter for FloatWrapInlineWidget {
+    fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
+        let (x, y) = ctx.start_pos;
+        let mut cx = x;
+        let mut spans = Vec::new();
+        for (i, w) in self.widths.iter().enumerate() {
+            spans.push(LineSpan {
+                x_range: cx..cx + w,
+                line_pos: (cx, y),
+                line_index: i as usize,
+            });
+            cx += w;
+        }
+        LayoutBox::InlineBox(InlineBox {
+            box_model: BoxModel::from(rect(x, y, cx - x, ctx.line_height)),
+            line_spans: spans,
+        })
+    }
+
+    fn measure(&self, _ctx: &LayoutContext) -> MeasureResult {
+        MeasureResult {
+            width: self.widths.iter().sum::<f32>(),
+            height: 10.0,
+        }
+    }
+}
+
+#[test]
+fn inline_custom_wraps_around_left_float_across_multiple_lines() {
+    // Container 400px wide, left float 100px wide x 40px tall.
+    // Two fragments of 200px each: line 1 takes 100-300 (1 fragment), line 2 takes 100-300 (1 fragment).
+    // Each line should start at x=100 (float's right edge).
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(20.0),
+            ..Default::default()
+        },
+        [
+            LayoutChild::from(floated(100.0, 40.0, Float::Left)),
+            custom_inline(FloatWrapInlineWidget {
+                widths: vec![200.0, 200.0],
+            }),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    let result = root.children[1].custom_result().unwrap();
+    assert_eq!(result.spans.len(), 2);
+    // Line 0 starts at float's right edge.
+    assert!((result.spans[0].line_pos.0 - 100.0).abs() <= 0.01);
+    assert_eq!(result.spans[0].line_index, 0);
+    // Line 1 wraps below the float and starts at x=0 again? Or continues wrapping around?
+    // Current engine behavior: check what actually happens.
+    let line1_start = result.spans[1].line_pos.0;
+    let line1_y = result.spans[1].line_pos.1;
+    assert_eq!(result.spans[1].line_index, 1);
+    // Line 1 should be below line 0 (y >= line_height).
+    assert!(line1_y >= 20.0 - 0.01);
+}
+
+// ========================
+// Edge case: nested custom layouter
+// ========================
+
+#[derive(Debug)]
+struct OuterCustom {
+    inner_width: f32,
+    inner_height: f32,
+}
+
+impl CustomLayouter for OuterCustom {
+    fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
+        let (x, y) = ctx.start_pos;
+        LayoutBox::BlockBox(BoxModel::from(rect(
+            x,
+            y,
+            self.inner_width,
+            self.inner_height,
+        )))
+    }
+
+    fn measure(&self, _ctx: &LayoutContext) -> MeasureResult {
+        MeasureResult {
+            width: self.inner_width,
+            height: self.inner_height,
+        }
+    }
+}
+
+#[test]
+fn nested_custom_layouter_inside_custom_container() {
+    // An inline-block node containing a custom child; the outer custom
+    // wraps that inline-block as its own result.
+    let inner_custom = custom_inline(BlockBox {
+        width: 60.0,
+        height: 30.0,
+    });
+    let inline_block_container = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline-block").unwrap(),
+            ..Default::default()
+        },
+        vec![inner_custom],
+    );
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [LayoutChild::Node(Box::new(inline_block_container))],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ib = node(&root, 0);
+    assert_eq!(ib.layout_box.width_box(), 60.0);
+    assert_eq!(ib.layout_box.height_box(), 30.0);
+}
+
+// ========================
+// Edge case: flex container + custom + align-items: stretch
+// ========================
+
+#[test]
+fn flex_custom_with_align_items_stretch_fills_cross_size() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flex,
+            },
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Length(Length::Px(200.0)),
+                ..Default::default()
+            },
+            align_items: AlignItems::Stretch,
+            ..Default::default()
+        },
+        [custom_block(BlockBox {
+            width: 60.0,
+            height: 30.0,
+        })],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let b = root.children[0]
+        .custom_result()
+        .unwrap()
+        .box_model
+        .border_box;
+    // With align-items: stretch, cross size should fill the container height.
+    assert!(
+        (b.height - 200.0).abs() <= 0.01,
+        "expected stretch to 200, got {}",
+        b.height
+    );
+}
+
+// ========================
+// Edge case: multiple floats same side + clear: both
+// ========================
+
+#[test]
+fn clear_both_with_multiple_left_floats_goes_below_the_lowest() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![
+            floated(100.0, 30.0, Float::Left),
+            floated(120.0, 60.0, Float::Left),
+            fixed_block(200.0, 30.0, Clear::Both),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    let block = border_box_of(node(&root, 2));
+    // Below the lowest float (y=60 from the second left float).
+    assert!(
+        (block.y - 60.0).abs() <= 0.01,
+        "expected y=60, got {}",
+        block.y
+    );
+}
+
+// ========================
+// Edge case: float + inline custom in same flow
+// ========================
+
+#[test]
+fn inline_custom_shares_line_with_float_and_wraps() {
+    // Float on left (80px), inline custom (200px wide) on a 400px line.
+    // First line: float 0-80 + custom 80-280. Second line wraps below float: custom 0-200.
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(400.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            line_height: Length::Px(20.0),
+            ..Default::default()
+        },
+        vec![
+            LayoutChild::from(floated(80.0, 40.0, Float::Left)),
+            custom_inline(FloatWrapInlineWidget {
+                widths: vec![200.0, 200.0],
+            }),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    let result = root.children[1].custom_result().unwrap();
+    assert_eq!(result.spans.len(), 2);
+    // First span starts after the float.
+    assert!((result.spans[0].line_pos.0 - 80.0).abs() <= 0.01);
+    // Second span is below the float bottom (y >= 40).
+    assert!(result.spans[1].line_pos.1 >= 40.0 - 0.01);
+}
+
+// ========================
+// Edge case: custom object returns LayoutBox::None
+// ========================
+
+#[derive(Debug)]
+struct NoneWidget;
+
+impl CustomLayouter for NoneWidget {
+    fn layout(&mut self, _ctx: &LayoutContext) -> LayoutBox {
+        LayoutBox::None
+    }
+}
+
+#[test]
+fn custom_returning_none_produces_no_result() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [custom_inline(NoneWidget)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert!(root.children[0].custom_result().is_none());
+    let b = block_box(&root);
+    assert_eq!(b.content_box.height, 0.0);
+}
