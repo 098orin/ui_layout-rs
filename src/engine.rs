@@ -974,13 +974,22 @@ impl LayoutEngine {
             measure_ctx.available_width = None;
             measure_ctx.containing_block_width = None;
             let (width, height) = self.measure_grid_item(node, &slot.item, &measure_ctx, true);
+            let margins = match slot.item {
+                LayoutItem::Node(index) => self.resolve_margin(
+                    &node.children[index].node().unwrap().style.spacing,
+                    &measure_ctx,
+                ),
+                _ => EdgeOption::default(),
+            }
+            .unwrap_or_default();
+            let margin_width = margins.left + margins.right;
             (slot.intrinsic_min_width, slot.intrinsic_width) = match slot.item {
                 LayoutItem::Node(index) => {
                     let child = node.children[index].node().unwrap();
                     let widths = self.intrinsic_widths_for_node(child, &measure_ctx);
-                    (widths.min, widths.max)
+                    (widths.min + margin_width, widths.max + margin_width)
                 }
-                _ => (width, width),
+                _ => (width + margin_width, width + margin_width),
             };
             slot.intrinsic_height = height;
         }
@@ -1122,7 +1131,17 @@ impl LayoutEngine {
             LayoutItem::Node(index) => {
                 let child = node.children[index].node_mut().unwrap();
                 let _ = self.layout_node(child, ctx, EMPTY_LINE_CONTEXT, intrinsic_pass);
-                (child.layout_box.width_box(), child.layout_box.height_box())
+                // A grid item contributes its outer (margin) size to track
+                // sizing (CSS Grid §12.5), so the cell size it needs includes
+                // its margins.
+                let margins = self.resolve_margin(
+                    &child.style.spacing,
+                    ctx,
+                ).unwrap_or_default();
+                (
+                    child.layout_box.width_box() + margins.left + margins.right,
+                    child.layout_box.height_box() + margins.top + margins.bottom,
+                )
             }
             LayoutItem::Fragments(start, end) => {
                 let range = start..end;
@@ -1462,33 +1481,38 @@ impl LayoutEngine {
                         .align_self
                         .unwrap_or(node.style.align_items);
                     let margins = self.resolve_margin(&child.style.spacing, base_ctx);
+                    let resolved_margins = margins;
                     let justify_stretches = matches!(justify, JustifyItems::Stretch)
-                        && margins.left.is_some()
-                        && margins.right.is_some();
+                        && resolved_margins.left.is_some()
+                        && resolved_margins.right.is_some();
                     let align_stretches = matches!(align, AlignItems::Stretch)
-                        && margins.top.is_some()
-                        && margins.bottom.is_some();
+                        && resolved_margins.top.is_some()
+                        && resolved_margins.bottom.is_some();
+                    // The item's margin box fills the grid area.
+                    let margins = resolved_margins.unwrap_or_default();
+                    let area_width = (width - margins.left - margins.right).max(0.0);
+                    let area_height = (height - margins.top - margins.bottom).max(0.0);
 
                     let assigned_width = if matches!(child.style.size.width, LengthOrAuto::Auto) {
                         Some(if justify_stretches {
-                            width
+                            area_width
                         } else {
                             let mut intrinsic_ctx = (*base_ctx).clone();
-                            intrinsic_ctx.containing_block_width = Some(width);
-                            intrinsic_ctx.available_width = Some(width);
+                            intrinsic_ctx.containing_block_width = Some(area_width);
+                            intrinsic_ctx.available_width = Some(area_width);
                             let intrinsic = self.intrinsic_widths_for_node(child, &intrinsic_ctx);
-                            intrinsic.max.min(intrinsic.min.max(width))
+                            intrinsic.max.min(intrinsic.min.max(area_width))
                         })
                     } else {
                         None
                     };
                     let assigned_height = (align_stretches
                         && matches!(child.style.size.height, LengthOrAuto::Auto))
-                    .then_some(height);
+                    .then_some(area_height);
                     let child_ctx = InternalLayoutContext {
-                        containing_block_width: Some(width),
-                        containing_block_height: Some(height),
-                        available_width: Some(width),
+                        containing_block_width: Some(area_width),
+                        containing_block_height: Some(area_height),
+                        available_width: Some(area_width),
                         parent_assigned_border_width: assigned_width,
                         parent_assigned_border_height: assigned_height,
                         space: None,
@@ -1498,8 +1522,16 @@ impl LayoutEngine {
 
                     let child_width = child.layout_box.width_box();
                     let child_height = child.layout_box.height_box();
-                    let offset_x = resolve_justify_position(justify, child_width, width);
-                    let offset_y = resolve_align_position(align, child_height, height);
+                    let offset_x = resolve_justify_position(
+                        justify,
+                        child_width + margins.left + margins.right,
+                        width,
+                    ) + margins.left;
+                    let offset_y = resolve_align_position(
+                        align,
+                        child_height + margins.top + margins.bottom,
+                        height,
+                    ) + margins.top;
 
                     child
                         .layout_box

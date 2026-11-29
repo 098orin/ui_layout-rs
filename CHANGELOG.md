@@ -21,6 +21,10 @@ and this project loosely follows Semantic Versioning.
   `LineContext.margin_end` is now included in the root's `border_box.height`
   and `children_box.height`, so the scrollable area covers the full margin
   instead of being clipped short.
+* Grid: an item's margins now participate in track sizing and placement. An
+  `auto` track is sized by the item's margin box, the item is offset by its
+  margins inside the grid area, and `align-self`/`justify-self` stretch fills
+  the area minus those margins. Previously item margins were ignored.
 
 ## [0.13.3]
 

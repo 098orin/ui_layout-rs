@@ -745,3 +745,49 @@ fn implicit_row_does_not_stretch_to_container_when_align_content_start() {
         rect(0.0, 0.0, 50.0, 50.0)
     );
 }
+
+#[test]
+fn item_margins_size_auto_tracks_and_offset_placement() {
+    fn margined_item(width: f32, margin: f32) -> LayoutNode {
+        LayoutNode::new(Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(width)),
+                height: LengthOrAuto::Length(Length::Px(20.0)),
+                ..Default::default()
+            },
+            spacing: Spacing {
+                margin_left: LengthOrAuto::Length(Length::Px(margin)),
+                margin_top: LengthOrAuto::Length(Length::Px(margin)),
+                margin_right: LengthOrAuto::Length(Length::Px(margin)),
+                margin_bottom: LengthOrAuto::Length(Length::Px(margin)),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    let mut root = LayoutNode::with_children(
+        grid_container(
+            400.0,
+            vec![GridTrack::Breadth(LengthOrAuto::Auto), GridTrack::Flex(1.0)],
+        ),
+        [margined_item(100.0, 5.0), new_child_auto(20.0)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let first = block_box(node(&root, 0)).border_box;
+    let second = block_box(node(&root, 1)).border_box;
+    assert_eq!(first.x, 5.0, "the margin offsets the item in its grid area");
+    assert_eq!(first.width, 100.0);
+    assert_eq!(
+        second.x, 110.0,
+        "an auto track is sized by the item's margin box"
+    );
+    assert_eq!(second.width, 290.0, "the 1fr track keeps the rest");
+    assert_eq!(
+        block_box(&root).content_box.height,
+        30.0,
+        "an auto row includes the item's vertical margins"
+    );
+}
