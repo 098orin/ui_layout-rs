@@ -690,3 +690,44 @@ fn non_replaced_inline_vertical_margins_do_not_affect_line() {
         "vertical margins do not apply to non-replaced inline boxes"
     );
 }
+
+fn children_root(width: f32, children: Vec<LayoutChild>) -> LayoutNode {
+    LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(width)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        children,
+    )
+}
+
+#[test]
+fn line_break_after_atomic_inline_starts_below_its_margin_box() {
+    let mut root = children_root(
+        200.0,
+        vec![
+            atomic_inline(40.0, 20.0, 3.0, 4.0).into(),
+            LayoutChild::Fragment(FragmentNode::new(ItemFragment::LineBreak)),
+            LayoutChild::from(fragment(30.0, 16.0)),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // The line box is as tall as its tallest inline content (CSS 2.1 §10.8),
+    // so the next line starts below the atomic inline's margin box.
+    let margin_box_bottom = 3.0 + 20.0 + 4.0;
+    let text = root.children[2].fragment().unwrap();
+    assert_eq!(text.placement.offset, (0.0, margin_box_bottom));
+
+    let mut control = children_root(200.0, vec![LayoutChild::from(fragment(30.0, 16.0))]);
+    LayoutEngine::layout(&mut control, 800.0, 600.0);
+    let text_line_height = block_box(&control).content_box.height;
+    assert_eq!(
+        block_box(&root).content_box.height,
+        margin_box_bottom + text_line_height
+    );
+}
