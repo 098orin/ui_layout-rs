@@ -183,6 +183,8 @@ struct FlowAccum {
     prev_child_margin: f32,
     first_child_margin: f32,
     pending_advance: f32,
+    /// True while no inline content has been placed on the current line.
+    line_empty: bool,
     children_width: f32,
     children_height: f32,
     max_inline_line_height: f32,
@@ -211,6 +213,21 @@ struct FlowState {
     ///
     /// See: <https://www.w3.org/TR/CSS2/box.html#collapsing-margins>
     collapse_margins: bool,
+}
+
+impl FlowState {
+    /// Starts a new line of inline content.
+    ///
+    /// A block child leaves its bottom margin in `prev_child_margin` so it can
+    /// collapse with a following block. When inline content follows instead,
+    /// that margin belongs above the line box: move the line cursor down by it
+    /// once, so every inline box on the line shares the same origin.
+    fn begin_inline_line(&mut self) {
+        if self.accum.line_empty && self.accum.prev_child_margin > 0.0 {
+            self.cursor.shift_y(self.accum.prev_child_margin);
+            self.accum.prev_child_margin = 0.0;
+        }
+    }
 }
 
 struct FlexPlacementCtx {
@@ -1660,6 +1677,7 @@ impl LayoutEngine {
                     prev_child_margin: 0.0,
                     first_child_margin: 0.0,
                     pending_advance: 0.0,
+                    line_empty: true,
                     children_width: 0.0,
                     children_height: 0.0,
                     max_inline_line_height: line_height,
@@ -1712,6 +1730,7 @@ impl LayoutEngine {
                             .outer()
                         {
                             Some(OuterDisplay::Inline) => {
+                                state.begin_inline_line();
                                 let mut ctx_for_child =
                                     crate::LayoutContext::from(&base_ctx_for_child);
                                 let cursor_pos = state.cursor.pos();
@@ -1732,6 +1751,7 @@ impl LayoutEngine {
                                     outbox_width,
                                     &mut state,
                                 );
+                                state.accum.line_empty = false;
                             }
                             Some(OuterDisplay::Block) => {
                                 let mut ctx_for_child =
@@ -1778,6 +1798,7 @@ impl LayoutEngine {
             })
             .collect();
 
+        state.begin_inline_line();
         let line_ctx_for_child = state.cursor.line_ctx();
 
         let (line_spans, updated_line_ctx, updated_line_index) = Self::flow_fragments(
@@ -1816,6 +1837,9 @@ impl LayoutEngine {
         if had_line_spans {
             state.accum.pending_advance = state.accum.max_inline_line_height;
         }
+        // A trailing line break leaves the next line empty; otherwise the
+        // fragments now occupy this line.
+        state.accum.line_empty = updated_line_ctx.current_x == 0.0;
     }
 
     fn process_flow_node_item(
@@ -1951,6 +1975,7 @@ impl LayoutEngine {
             ..*base_ctx_for_child
         };
         if child_is_inline {
+            state.begin_inline_line();
             let (line_start, _) = flow_space.avail_at(state.cursor.y);
             state.cursor.x = state.cursor.x.max(line_start);
         }
@@ -1986,6 +2011,11 @@ impl LayoutEngine {
             child_node,
             child_is_block,
         );
+
+        // How far the line advances past its origin. Atomic inline-blocks
+        // grow the line by their vertical margins, so the following block
+        // clears them.
+        let mut line_advance = child_node.layout_box.height();
 
         let mut block_margin_top = 0.0;
 
@@ -2023,6 +2053,7 @@ impl LayoutEngine {
 
             state.accum.prev_child_margin = effective_bottom;
             state.accum.first_block_child_processed = true;
+            state.accum.line_empty = true;
 
             state.cursor.set_pos(
                 0.0,
@@ -2042,8 +2073,7 @@ impl LayoutEngine {
             // Inline-block (FlowRoot) is an atomic inline-level box but keeps
             // block-style vertical margins: shift down by margin_top.
             if child_node.style.display.inner() == Some(InnerDisplay::FlowRoot) {
-                let effective_top = top.unwrap_or_default().max(updated_line_ctx.margin_start)
-                    + state.accum.prev_child_margin;
+                let effective_top = top.unwrap_or_default().max(updated_line_ctx.margin_start);
                 let effective_bottom = bottom.unwrap_or_default().max(updated_line_ctx.margin_end);
 
                 match &mut child_node.layout_box {
@@ -2069,6 +2099,7 @@ impl LayoutEngine {
                 // above, so only effective_bottom needs to be added.
                 let child_bottom = border_bottom + effective_bottom;
                 state.accum.children_height = state.accum.children_height.max(child_bottom);
+                line_advance = child_bottom - state.cursor.y;
                 // FlowRoot establishes a new BFC: its bottom margin does not
                 // collapse with the parent or following siblings.
                 state.accum.prev_child_margin = 0.0;
@@ -2124,11 +2155,12 @@ impl LayoutEngine {
 
         state.accum.children_height = state.accum.children_height.max(inline_extent);
 
-        state.accum.pending_advance = if child_is_inline {
-            child_node.layout_box.height()
+        if child_is_inline {
+            state.accum.pending_advance = state.accum.pending_advance.max(line_advance);
+            state.accum.line_empty = false;
         } else {
-            0.0
-        };
+            state.accum.pending_advance = 0.0;
+        }
     }
 
     /// Lays out a float's contents against `avail_w`, using `outbox_width` as
@@ -2469,6 +2501,7 @@ impl LayoutEngine {
         state.accum.first_block_child_processed = true;
         state.accum.prev_child_margin = 0.0;
         state.accum.pending_advance = 0.0;
+        state.accum.line_empty = true;
 
         if !is_none && let LayoutChild::Custom(child) = &mut node.children[i] {
             child.set_result(CustomObjectResult { spans, box_model });
@@ -2620,9 +2653,14 @@ impl LayoutEngine {
             let width_auto = matches!(node.style.size.width, LengthOrAuto::Auto);
             let height_auto = matches!(node.style.size.height, LengthOrAuto::Auto);
 
+            // The custom child reports its own content-box extent; the
+            // element's padding and border are added by `create_box_model`.
+            // Subtracting `pb_*` here would size the content box to the child
+            // extent minus the element's own spacing (e.g. a blockified
+            // `<button>` flex item collapsing to 1.2px tall).
             let content_width =
                 if shrink_to_fit && width_auto && ctx.parent_assigned_border_width.is_none() {
-                    (children_width - pb_w).max(0.0)
+                    children_width.max(0.0)
                 } else {
                     content_width_opt.unwrap_or(children_width)
                 };
@@ -2635,7 +2673,7 @@ impl LayoutEngine {
 
             let content_height =
                 if shrink_to_fit && height_auto && ctx.parent_assigned_border_height.is_none() {
-                    (children_height - pb_h).max(0.0)
+                    children_height.max(0.0)
                 } else {
                     content_height_opt.unwrap_or(if bottom_collapses {
                         children_height - prev_child_margin
@@ -3403,6 +3441,10 @@ impl LayoutEngine {
             Axis::Horizontal => child_node.style.spacing.margin_bottom == crate::LengthOrAuto::Auto,
             Axis::Vertical => child_node.style.spacing.margin_right == crate::LengthOrAuto::Auto,
         };
+        let (margin_cross_start, margin_cross_end) = match axis {
+            Axis::Horizontal => (child_margin.top, child_margin.bottom),
+            Axis::Vertical => (child_margin.left, child_margin.right),
+        };
 
         let cross_offset = if margin_cross_start_auto || margin_cross_end_auto {
             let free_cross_space = (available_cross - child_cross_size).max(0.0);
@@ -3414,15 +3456,18 @@ impl LayoutEngine {
                 0.0
             }
         } else {
-            resolve_align_position(
-                child_node
-                    .style
-                    .item_style
-                    .align_self
-                    .unwrap_or(node.style.align_items),
-                child_cross_size,
-                available_cross,
-            )
+            // Definite cross margins offset the item within the line and
+            // reduce the space alignment distributes.
+            margin_cross_start
+                + resolve_align_position(
+                    child_node
+                        .style
+                        .item_style
+                        .align_self
+                        .unwrap_or(node.style.align_items),
+                    child_cross_size + margin_cross_start + margin_cross_end,
+                    available_cross,
+                )
         };
 
         let child_cross_pos = match axis {
