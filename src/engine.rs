@@ -673,7 +673,20 @@ impl LayoutEngine {
 
         flatten_display_contents(root);
 
-        let _ = engine.layout_node(root, &ctx, EMPTY_LINE_CONTEXT, false);
+        let root_ctx = engine.layout_node(root, &ctx, EMPTY_LINE_CONTEXT, false);
+        // The collapsed bottom margin (propagated via LineContext.margin_end)
+        // extends below the document's content box. Since the document has no
+        // parent to collapse with, include it in the document's border box
+        // height so the scrollable area covers the full margin
+        // (CSS 2.1 §8.3.1). Only border_box.height is adjusted; content_box
+        // and padding_box are unchanged, matching the CSS box model where
+        // margins sit outside the border box.
+        if root_ctx.margin_end > 0.0 {
+            if let LayoutBox::BlockBox(model) = &mut root.layout_box {
+                model.border_box.height += root_ctx.margin_end;
+                model.children_box.height += root_ctx.margin_end;
+            }
+        }
         engine.apply_positioning(
             root,
             (0.0, 0.0),

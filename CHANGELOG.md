@@ -17,6 +17,10 @@ and this project loosely follows Semantic Versioning.
   so their synthetic line span no longer suppresses the strut, and
   `compute_inline_extent` applies `cursor_y + strut` when the line top sits
   above the child's bottom.
+* Document root bottom margin: the collapsed bottom margin propagated through
+  `LineContext.margin_end` is now included in the root's `border_box.height`
+  and `children_box.height`, so the scrollable area covers the full margin
+  instead of being clipped short.
 
 ## [0.13.3]
 
