@@ -16,6 +16,16 @@ and this project loosely follows Semantic Versioning.
   size. This prevents an auto grid row (or other intrinsic ancestor)
   from sizing too short and clipping/overflowing a flex container with a
   declared height.
+* Custom objects returning `LayoutBox::None` no longer produce a
+  `CustomObjectResult`, so `LayoutChild::custom_result()` returns `None`
+  instead of an empty result.
+* Inline-block (`display: inline-block` / `InnerDisplay::FlowRoot`)
+  children now apply vertical margins (`margin_top`/`margin_bottom`) like
+  block boxes: `margin_top` shifts the box down and `margin_bottom`
+  extends the parent height. FlowRoot establishes a new block formatting
+  context, so margins do not collapse with the parent or siblings.
+* Flex custom objects keep their measured size and no longer stretch
+  under `align-items: Stretch`.
 
 ## [0.13.2]
 

@@ -2039,19 +2039,58 @@ impl LayoutEngine {
                 .layout_box
                 .shift(child_position_x, child_position_y);
 
-            // Inline-level margins consume inline space on both sides.
-            state.cursor.update_from(&updated_line_ctx);
+            // Inline-block (FlowRoot) is an atomic inline-level box but keeps
+            // block-style vertical margins: shift down by margin_top.
+            if child_node.style.display.inner() == Some(InnerDisplay::FlowRoot) {
+                let effective_top = top.unwrap_or_default()
+                    .max(updated_line_ctx.margin_start)
+                    + state.accum.prev_child_margin;
+                let effective_bottom = bottom.unwrap_or_default().max(updated_line_ctx.margin_end);
 
-            state.cursor.x += ml + mr;
-            state.cursor.current_x += ml + mr;
+                match &mut child_node.layout_box {
+                    LayoutBox::InlineBox(inline) => {
+                        inline.shift_with_spans(0.0, effective_top);
+                    }
+                    layout_box => layout_box.shift(0.0, effective_top),
+                }
 
-            // Inline children are laid out with `line_ctx_for_child`, so their
-            // geometry is already positioned at the current inline cursor.
-            // Apply the left margin once to both the box model and line spans;
-            // shifting by `child_position_x` again would double-count the cursor offset.
-            match &mut child_node.layout_box {
-                LayoutBox::InlineBox(inline) => inline.shift_with_spans(ml, 0.0),
-                layout_box => layout_box.shift(ml, 0.0),
+                // Apply left margin shift (same as inline-level processing below).
+                match &mut child_node.layout_box {
+                    LayoutBox::InlineBox(inline) => inline.shift_with_spans(ml, 0.0),
+                    layout_box => layout_box.shift(ml, 0.0),
+                }
+
+                // Advance horizontal cursor for next sibling on the same line.
+                let (child_right, border_bottom) = compute_child_layout_extent(child_node);
+                state.cursor.x = child_right + mr;
+                state.cursor.current_x = state.cursor.x;
+
+                // Track children height for parent height calculation.
+                // border_bottom already includes effective_top from the shift
+                // above, so only effective_bottom needs to be added.
+                let child_bottom = border_bottom + effective_bottom;
+                state.accum.children_height =
+                    state.accum.children_height.max(child_bottom);
+                // FlowRoot establishes a new BFC: its bottom margin does not
+                // collapse with the parent or following siblings.
+                state.accum.prev_child_margin = 0.0;
+            }
+
+            if child_node.style.display.inner() != Some(InnerDisplay::FlowRoot) {
+                // Inline-level margins consume inline space on both sides.
+                state.cursor.update_from(&updated_line_ctx);
+
+                state.cursor.x += ml + mr;
+                state.cursor.current_x += ml + mr;
+
+                // Inline children are laid out with `line_ctx_for_child`, so their
+                // geometry is already positioned at the current inline cursor.
+                // Apply the left margin once to both the box model and line spans;
+                // shifting by `child_position_x` again would double-count the cursor offset.
+                match &mut child_node.layout_box {
+                    LayoutBox::InlineBox(inline) => inline.shift_with_spans(ml, 0.0),
+                    layout_box => layout_box.shift(ml, 0.0),
+                }
             }
         }
 
@@ -2260,6 +2299,7 @@ impl LayoutEngine {
         };
 
         let layout_box = child.layouter_mut().layout(ctx_for_child);
+        let is_none = matches!(layout_box, LayoutBox::None);
 
         let line_height = ctx_for_child.line_height;
 
@@ -2373,10 +2413,12 @@ impl LayoutEngine {
             state.accum.pending_advance = state.accum.max_inline_line_height;
         }
 
-        child.set_result(CustomObjectResult {
-            spans: line_spans,
-            box_model,
-        });
+        if !is_none {
+            child.set_result(CustomObjectResult {
+                spans: line_spans,
+                box_model,
+            });
+        }
     }
 
     /// Lays out a block-level [`LayoutChild::Custom`] child in flow.
@@ -2392,23 +2434,26 @@ impl LayoutEngine {
         ctx_for_child: &crate::LayoutContext,
         state: &mut FlowState,
     ) {
-        let (mut box_model, mut rect, spans) = match &mut node.children[i] {
-            LayoutChild::Custom(c) => match c.layouter_mut().layout(ctx_for_child) {
-                LayoutBox::BlockBox(bm) => {
-                    let rect = bm.border_box;
-                    (bm, rect, Vec::new())
-                }
-                // The object declared a block formatting context but produced
-                // an inline box. Wrap it in an anonymous block box: its box
-                // model becomes the block (placed below on its own line) and
-                // its spans are preserved for the result.
-                LayoutBox::InlineBox(inline) => {
-                    let rect = inline.box_model.border_box;
-                    (inline.box_model, rect, inline.line_spans)
-                }
-                LayoutBox::None => (BoxModel::default(), Rect::default(), Vec::new()),
-            },
+        let layout_box = match &mut node.children[i] {
+            LayoutChild::Custom(c) => c.layouter_mut().layout(ctx_for_child),
             _ => unreachable!(),
+        };
+        let is_none = matches!(layout_box, LayoutBox::None);
+
+        let (mut box_model, mut rect, spans) = match layout_box {
+            LayoutBox::BlockBox(bm) => {
+                let rect = bm.border_box;
+                (bm, rect, Vec::new())
+            }
+            // The object declared a block formatting context but produced
+            // an inline box. Wrap it in an anonymous block box: its box
+            // model becomes the block (placed below on its own line) and
+            // its spans are preserved for the result.
+            LayoutBox::InlineBox(inline) => {
+                let rect = inline.box_model.border_box;
+                (inline.box_model, rect, inline.line_spans)
+            }
+            LayoutBox::None => (BoxModel::default(), Rect::default(), Vec::new()),
         };
 
         let child_position_x = 0.0;
@@ -2427,7 +2472,7 @@ impl LayoutEngine {
         state.accum.prev_child_margin = 0.0;
         state.accum.pending_advance = 0.0;
 
-        if let LayoutChild::Custom(child) = &mut node.children[i] {
+        if !is_none && let LayoutChild::Custom(child) = &mut node.children[i] {
             child.set_result(CustomObjectResult { spans, box_model });
         }
     }

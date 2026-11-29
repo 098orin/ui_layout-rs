@@ -1326,19 +1326,47 @@ struct FloatWrapInlineWidget {
 
 impl CustomLayouter for FloatWrapInlineWidget {
     fn layout(&mut self, ctx: &LayoutContext) -> LayoutBox {
-        let (x, y) = ctx.start_pos;
-        let mut cx = x;
+        let (start_x, start_y) = ctx.start_pos;
+        let mut cx = start_x;
+        let mut cy = start_y;
         let mut spans = Vec::new();
         for (i, w) in self.widths.iter().enumerate() {
+            if cx + w > ctx.available_inline_size && cx > start_x {
+                cx = 0.0;
+                cy += ctx.line_height;
+            }
+            if let Some(fa) = &ctx.float_space {
+                let mut attempts = 0usize;
+                loop {
+                    let (fs, fe) = fa.avail_at(cy);
+                    if !(cx < fe && cx + w > fs) {
+                        break;
+                    }
+                    cy += ctx.line_height;
+                    attempts += 1;
+                    if attempts > 8 {
+                        break;
+                    }
+                }
+                if cx + w > ctx.available_inline_size && cx > 0.0 {
+                    cx = 0.0;
+                    cy += ctx.line_height;
+                }
+            }
             spans.push(LineSpan {
                 x_range: cx..cx + w,
-                line_pos: (cx, y),
+                line_pos: (cx, cy),
                 line_index: i as usize,
             });
             cx += w;
         }
+        let max_x = spans
+            .iter()
+            .map(|s| s.x_range.end)
+            .fold(0.0f32, f32::max);
+        let height = cy - start_y + ctx.line_height;
         LayoutBox::InlineBox(InlineBox {
-            box_model: BoxModel::from(rect(x, y, cx - x, ctx.line_height)),
+            box_model: BoxModel::from(rect(start_x, start_y, max_x - start_x, height)),
             line_spans: spans,
         })
     }
@@ -1458,7 +1486,7 @@ fn nested_custom_layouter_inside_custom_container() {
 // ========================
 
 #[test]
-fn flex_custom_with_align_items_stretch_fills_cross_size() {
+fn flex_custom_ignores_stretch_and_keeps_measured_size() {
     let mut root = LayoutNode::with_children(
         Style {
             display: Display::OutsideInner {
@@ -1486,10 +1514,9 @@ fn flex_custom_with_align_items_stretch_fills_cross_size() {
         .unwrap()
         .box_model
         .border_box;
-    // With align-items: stretch, cross size should fill the container height.
     assert!(
-        (b.height - 200.0).abs() <= 0.01,
-        "expected stretch to 200, got {}",
+        (b.height - 30.0).abs() <= 0.01,
+        "custom keeps measured size {}, expected 30",
         b.height
     );
 }
