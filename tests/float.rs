@@ -573,3 +573,88 @@ fn line_wrap_after_float_resets_current_x() {
         spans[2].x_range
     );
 }
+
+#[test]
+fn clear_none_block_overlaps_float_and_stays_at_top() {
+    let mut root = root_with(
+        400.0,
+        vec![
+            floated(100.0, 60.0, Float::Left),
+            fixed_block(200.0, 30.0, Clear::None),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    // Blocks overlap floats vertically; clear: None does not push the block down.
+    assert_eq!(border_box_of(node(&root, 1)).y, 0.0);
+}
+
+#[test]
+fn clear_none_is_not_pushed_down_by_an_opposite_side_float() {
+    let mut root = root_with(
+        400.0,
+        vec![
+            floated(100.0, 60.0, Float::Right),
+            fixed_block(200.0, 30.0, Clear::Left),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    // Only right floats exist; clear: Left does not force clearance.
+    assert_eq!(border_box_of(node(&root, 1)).y, 0.0);
+}
+
+#[test]
+fn inline_content_resumes_full_width_below_the_float_bottom_edge() {
+    let inline = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(20.0),
+            ..Default::default()
+        },
+        vec![
+            fragment(300.0, 20.0),
+            fragment(300.0, 20.0),
+            fragment(50.0, 20.0),
+        ],
+    );
+    let mut root = root_with(400.0, vec![floated(150.0, 40.0, Float::Left), inline]);
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    let spans = &inline_box(node(&root, 1)).line_spans;
+    assert!(!spans.is_empty());
+    // Lines below the float bottom (y = 40) start at the left edge and are not
+    // constrained by the float's horizontal range.
+    let below = spans
+        .iter()
+        .find(|s| s.line_pos.1 >= 40.0 - 0.01)
+        .expect("expected a line below the float bottom");
+    assert!(
+        (below.x_range.start - 0.0).abs() <= 0.01,
+        "line below float should start at x = 0, got {:?}",
+        below.x_range
+    );
+}
+
+#[test]
+fn percentage_width_float_resolves_against_container_width() {
+    let mut float = LayoutNode::new(Style {
+        float: Float::Left,
+        size: SizeStyle {
+            width: Length::Percent(25.0).into(),
+            height: Length::Px(30.0).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut root = root_with(400.0, vec![float]);
+
+    LayoutEngine::layout(&mut root, 400.0, 600.0);
+
+    let float_box = border_box_of(node(&root, 0));
+    assert!((float_box.width - 100.0).abs() <= 0.01);
+    assert_eq!((float_box.x, float_box.y), (0.0, 0.0));
+}
