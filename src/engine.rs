@@ -2717,18 +2717,13 @@ impl LayoutEngine {
             Axis::Vertical => (children_cross, children_main),
         };
 
-        // Fallback to children size
-        let width_before_constraints = if intrinsic_pass {
-            children_width
-        } else {
-            content_width_opt.unwrap_or(children_width)
-        };
-
-        let height_before_constraints = if intrinsic_pass {
-            children_height
-        } else {
-            content_height_opt.unwrap_or(children_height)
-        };
+        // Fallback to children size, but respect a definite size from the
+        // containing block even during intrinsic measurement: otherwise a
+        // flex container with a declared height reports only its children's
+        // height to intrinsic ancestors (e.g. an auto grid row), which then
+        // sizes the row too short and clips/overflows the content.
+        let width_before_constraints = content_width_opt.unwrap_or(children_width);
+        let height_before_constraints = content_height_opt.unwrap_or(children_height);
 
         // Apply min/max (resolve padding/border early for box-sizing adjustment)
         let flex_padding = self.resolve_padding(&node.style.spacing, ctx);
