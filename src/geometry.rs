@@ -35,6 +35,24 @@ impl EdgeOption {
     }
 }
 
+impl std::hash::Hash for Edge {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.left.to_bits().hash(state);
+        self.top.to_bits().hash(state);
+        self.right.to_bits().hash(state);
+        self.bottom.to_bits().hash(state);
+    }
+}
+
+impl std::hash::Hash for EdgeOption {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.left.map(|v| v.to_bits()).hash(state);
+        self.top.map(|v| v.to_bits()).hash(state);
+        self.right.map(|v| v.to_bits()).hash(state);
+        self.bottom.map(|v| v.to_bits()).hash(state);
+    }
+}
+
 /// Represents the layout box model of an element.
 ///
 /// Each field is expressed in absolute coordinates relative to the
