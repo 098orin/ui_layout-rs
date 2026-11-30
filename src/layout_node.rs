@@ -48,6 +48,11 @@ pub struct LayoutNode {
     /// Scratch storage for restoring the original tree shape after the
     /// engine temporarily flattens `display: contents` nodes during layout.
     pub(crate) flatten_restore: Vec<RestoreEntry>,
+
+    /// Digest of this node's style and of its whole subtree, refreshed at the
+    /// start of every layout pass. A cached box is only reused when the digest
+    /// still matches, so style or subtree changes cannot hit stale entries.
+    pub(crate) subtree_hash: u64,
 }
 
 impl LayoutNode {
@@ -59,6 +64,7 @@ impl LayoutNode {
             layout_box_cache: [None, None],
             items_buf: Vec::new(),
             flatten_restore: Vec::new(),
+            subtree_hash: 0,
         }
     }
 
@@ -77,6 +83,7 @@ impl LayoutNode {
             layout_box_cache: [None, None],
             items_buf: Vec::new(),
             flatten_restore: Vec::new(),
+            subtree_hash: 0,
         }
     }
 }

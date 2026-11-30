@@ -7,6 +7,18 @@ and this project loosely follows Semantic Versioning.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+* Layout cache correctness: a cached box is now keyed by the size the parent
+  assigned (`parent_assigned_border_*`), the available width, the inline start
+  position and whether floats are involved, plus a digest of the node's style
+  and of its whole subtree (refreshed at the start of every pass). Previously
+  the key only covered the containing block and the viewport, so changing a
+  node's style, mutating any descendant, or re-laying the same tree with a
+  different assigned size could silently reuse a stale box.
+
 ## [0.13.4]
 
 ### Fixed

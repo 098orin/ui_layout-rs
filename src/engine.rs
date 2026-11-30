@@ -694,6 +694,12 @@ impl LayoutEngine {
             layout_metrics: LayoutMetrics::new(),
         };
 
+        // A cached box may only be reused while the node's style and subtree
+        // are unchanged, so the subtree digests are refreshed before every
+        // pass. Cached boxes themselves survive, which keeps repeated layouts
+        // of an unchanged tree cheap.
+        crate::cache::refresh_subtree_hash(root);
+
         flatten_display_contents(root);
 
         let root_ctx = engine.layout_node(root, &ctx, EMPTY_LINE_CONTEXT, false);
@@ -750,20 +756,18 @@ impl LayoutEngine {
         line_ctx: LineContext,
         intrinsic_pass: bool,
     ) -> LineContext {
-        let key = crate::cache::make_layout_key(ctx, self, &node.style);
-
-        // Check cache (immutable borrow, released before layout_by_display)
+        // Check cache before hashing so leaf nodes and cold slots pay no key cost.
         let slot_index = intrinsic_pass as usize;
+        if let Some((cached_key, (cached_layout_box, cached_line_ctx))) =
+            &node.layout_box_cache[slot_index]
         {
-            let slot = &node.layout_box_cache[slot_index];
-            if let Some((cached_key, (cached_layout_box, cached_line_ctx))) = slot {
-                if *cached_key == key {
-                    #[cfg(feature = "layout-bench")]
-                    self.layout_metrics.count_cache_match();
+            let key = crate::cache::make_layout_key(ctx, self, node.subtree_hash);
+            if *cached_key == key {
+                #[cfg(feature = "layout-bench")]
+                self.layout_metrics.count_cache_match();
 
-                    node.layout_box = cached_layout_box.clone();
-                    return *cached_line_ctx;
-                }
+                node.layout_box = cached_layout_box.clone();
+                return *cached_line_ctx;
             }
         }
 
@@ -779,6 +783,7 @@ impl LayoutEngine {
         // 2回目レイアウトもルートヒット到達 or 全再計算のためキャッシュ不要。
         // 書き込みクローン（LayoutBox::clone）を葉で省略し初回コストを削減する。
         if !node.children.is_empty() {
+            let key = crate::cache::make_layout_key(ctx, self, node.subtree_hash);
             node.layout_box_cache[slot_index] = Some((key, (node.layout_box.clone(), out)));
         }
 
