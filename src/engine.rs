@@ -1,3 +1,4 @@
+use crate::layout_node::{SpacingKey, SpacingResolution};
 use crate::{
     AlignContent, AlignItems, AutoSizeBehavior, BoxModel, BoxSizing, CustomObjectResult, Display,
     Edge, EdgeOption, FlexDirection, FlexWrap, FragmentNode, GridPlacement, GridPlacementEnd,
@@ -106,7 +107,7 @@ struct GridItemSlot {
     intrinsic_height: f32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) struct FlexItemState {
     frozen_grow: bool,
     frozen_shrink: bool,
@@ -118,11 +119,33 @@ pub(crate) struct FlexItemState {
     main_border: (f32, f32),
     main_margin: (f32, f32),
 
+    /// Whether the main-axis margins resolve to `auto`, so the positioning
+    /// pass can count them without inspecting the style again.
+    main_margin_start_auto: bool,
+    main_margin_end_auto: bool,
+    /// Resolved cross-axis margins (start, end) and whether they are `auto`.
+    cross_margin: (f32, f32),
+    cross_margin_start_auto: bool,
+    cross_margin_end_auto: bool,
+
     main_min: Option<f32>,
     main_max: Option<f32>,
 
     grow: f32,
     shrink: f32,
+}
+
+/// One flex line resolved by the sizing pass.
+///
+/// The positioning pass reuses it instead of recomputing item margins, line
+/// breaks and per-line cross sizes from the laid-out children.
+#[derive(Clone, Default)]
+pub(crate) struct FlexLinePlan {
+    pub(crate) range: std::ops::Range<usize>,
+    /// Cross size of the line, including any `align-content: stretch` growth.
+    pub(crate) cross: f32,
+    /// Sum of the items' outer main sizes plus the gaps between them.
+    pub(crate) main_total: f32,
 }
 
 impl Default for FlexItemState {
@@ -134,6 +157,11 @@ impl Default for FlexItemState {
             main_padding: (0.0, 0.0),
             main_border: (0.0, 0.0),
             main_margin: (0.0, 0.0),
+            main_margin_start_auto: false,
+            main_margin_end_auto: false,
+            cross_margin: (0.0, 0.0),
+            cross_margin_start_auto: false,
+            cross_margin_end_auto: false,
             main_min: None,
             main_max: None,
             grow: 0.0,
@@ -468,14 +496,41 @@ impl Axis {
 pub struct LayoutEngine {
     pub(crate) viewport_width: f32,
     pub(crate) viewport_height: f32,
+    pub(crate) has_floats: bool,
     /// Scratch buffer for flex item state, reused across layout passes to
     /// avoid per-flex-container heap allocations.
     pub(crate) flex_states: RefCell<Vec<FlexItemState>>,
+    pub(crate) flex_line_ranges: RefCell<Vec<std::ops::Range<usize>>>,
+    pub(crate) flex_resolved_lines: RefCell<Vec<FlexLinePlan>>,
+    pub(crate) flex_outer_main_sizes: RefCell<Vec<f32>>,
+    pub(crate) flex_line_cross_sizes: RefCell<Vec<f32>>,
+    /// Item state and line plan from the flex sizing pass, consumed by the
+    /// positioning pass that follows it.
+    pub(crate) flex_plan_states: RefCell<Vec<FlexItemState>>,
+    pub(crate) flex_plan_lines: RefCell<Vec<FlexLinePlan>>,
+    pub(crate) flex_plan_ready: std::cell::Cell<bool>,
     /// Scratch buffer for grid slot construction (flattened `column_count *
     /// row_count` occupancy grid), reused across layout passes.
     pub(crate) grid_occupied: RefCell<Vec<bool>>,
     #[cfg(feature = "layout-bench")]
     layout_metrics: LayoutMetrics,
+}
+
+#[inline]
+fn take_scratch<T>(cell: &RefCell<Vec<T>>) -> Vec<T> {
+    let mut b = cell.borrow_mut();
+    let mut v = std::mem::take(&mut *b);
+    v.clear();
+    v
+}
+
+#[inline]
+fn restore_scratch<T>(cell: &RefCell<Vec<T>>, mut v: Vec<T>) {
+    v.clear();
+    let mut b = cell.borrow_mut();
+    if v.capacity() > b.capacity() {
+        *b = v;
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -563,33 +618,51 @@ pub(crate) fn floats_avail_at(
 /// nested flows at different offsets.
 #[derive(Debug, Clone)]
 pub(crate) struct FloatSpaceState {
-    pub(crate) floats: Rc<RefCell<Vec<FloatBox>>>,
+    pub(crate) floats: Option<Rc<RefCell<Vec<FloatBox>>>>,
     pub(crate) origin: (f32, f32),
     pub(crate) line_width: f32,
 }
 
 impl FloatSpaceState {
+    #[inline]
+    pub(crate) fn empty(line_width: f32) -> Self {
+        Self {
+            floats: None,
+            origin: (0.0, 0.0),
+            line_width,
+        }
+    }
+
     pub(crate) fn fresh(line_width: f32) -> Self {
         Self {
-            floats: Rc::new(RefCell::new(Vec::new())),
+            floats: Some(Rc::new(RefCell::new(Vec::new()))),
             origin: (0.0, 0.0),
             line_width,
         }
     }
 
     /// Usable `(start, end)` horizontal span at flow-local line `y`.
+    #[inline]
     pub(crate) fn avail_at(&self, line_y: f32) -> (f32, f32) {
-        floats_avail_at(&self.floats.borrow(), self.origin, line_y, self.line_width)
+        match &self.floats {
+            Some(floats) => floats_avail_at(&floats.borrow(), self.origin, line_y, self.line_width),
+            None => (0.0, self.line_width),
+        }
     }
 
     pub(crate) fn place(&self, f: FloatBox) {
-        self.floats.borrow_mut().push(f);
+        if let Some(floats) = &self.floats {
+            floats.borrow_mut().push(f);
+        }
     }
 
     /// Bottom of the tallest `float: {side}` box in formatting-context
     /// coordinates, or `0.0` when there is none. Used for `clear:`.
     pub(crate) fn clear_bottom(&self, side: crate::Float) -> f32 {
-        self.floats
+        let Some(floats) = &self.floats else {
+            return 0.0;
+        };
+        floats
             .borrow()
             .iter()
             .filter(|f| f.side == side && f.h > 0.0)
@@ -606,7 +679,8 @@ impl FloatSpaceState {
     /// placed in source order, clamping a new float's top to this value
     /// enforces that rule.
     pub(crate) fn latest_top(&self) -> Option<f32> {
-        self.floats
+        let floats = self.floats.as_ref()?;
+        floats
             .borrow()
             .iter()
             .filter(|f| f.h > 0.0)
@@ -630,7 +704,14 @@ impl FloatSpaceState {
         margin_w: f32,
         start_y: f32,
     ) -> (f32, f32) {
-        let floats = self.floats.borrow();
+        let Some(floats_rc) = &self.floats else {
+            let x = match side {
+                crate::Float::Right => self.line_width - margin_w,
+                _ => 0.0,
+            };
+            return (x, start_y);
+        };
+        let floats = floats_rc.borrow();
         let start_bfc = self.origin.1 + start_y;
 
         let mut candidates: Vec<f32> = Vec::with_capacity(floats.len() + 1);
@@ -663,7 +744,7 @@ impl FloatSpaceState {
     /// Exposes this space to a custom layouter with a caller-supplied origin.
     pub(crate) fn avoider_with_origin(&self, origin: (f32, f32)) -> crate::FloatAvoider {
         crate::FloatAvoider {
-            floats: Rc::clone(&self.floats),
+            floats: self.floats.as_ref().map(Rc::clone),
             origin,
             line_width: self.line_width,
         }
@@ -685,22 +766,30 @@ impl LayoutEngine {
             ..Default::default()
         };
 
-        let engine = LayoutEngine {
-            viewport_width: width,
-            viewport_height: height,
-            flex_states: RefCell::new(Vec::new()),
-            grid_occupied: RefCell::new(Vec::new()),
-            #[cfg(feature = "layout-bench")]
-            layout_metrics: LayoutMetrics::new(),
-        };
-
         // A cached box may only be reused while the node's style and subtree
         // are unchanged, so the subtree digests are refreshed before every
         // pass. Cached boxes themselves survive, which keeps repeated layouts
         // of an unchanged tree cheap.
         crate::cache::refresh_subtree_hash(root);
 
-        flatten_display_contents(root);
+        let flags = flatten_display_contents(root);
+
+        let engine = LayoutEngine {
+            viewport_width: width,
+            viewport_height: height,
+            has_floats: flags.has_floats,
+            flex_states: RefCell::new(Vec::new()),
+            flex_line_ranges: RefCell::new(Vec::new()),
+            flex_resolved_lines: RefCell::new(Vec::new()),
+            flex_outer_main_sizes: RefCell::new(Vec::new()),
+            flex_line_cross_sizes: RefCell::new(Vec::new()),
+            flex_plan_states: RefCell::new(Vec::new()),
+            flex_plan_lines: RefCell::new(Vec::new()),
+            flex_plan_ready: std::cell::Cell::new(false),
+            grid_occupied: RefCell::new(Vec::new()),
+            #[cfg(feature = "layout-bench")]
+            layout_metrics: LayoutMetrics::new(),
+        };
 
         let root_ctx = engine.layout_node(root, &ctx, EMPTY_LINE_CONTEXT, false);
         // The collapsed bottom margin (propagated via LineContext.margin_end)
@@ -823,18 +912,13 @@ impl LayoutEngine {
         line_ctx: LineContext,
         intrinsic_pass: bool,
     ) -> LineContext {
-        let ((mut content_width_opt, mut content_height_opt), border, padding) = self
-            .resolve_base_content_size_and_spacing(
-                &node.style.size,
-                &node.style.spacing,
-                &node.style.box_sizing,
-                ctx,
-            );
+        let ((mut content_width_opt, mut content_height_opt), border, padding) =
+            self.resolve_base_content_size_and_spacing(node, ctx);
 
         // Out-of-flow boxes with an `auto` dimension bounded by both opposite
         // offsets stretch to fill the containing block between them.
         if node.style.position.kind.is_out_of_flow() {
-            let margin = self.resolve_margin(&node.style.spacing, ctx);
+            let margin = self.resolve_margin(node, ctx);
             let (stretch_width, stretch_height) =
                 self.resolve_out_of_flow_stretch(node, ctx, &border, &padding, &margin);
             content_width_opt = content_width_opt.or(stretch_width);
@@ -893,13 +977,8 @@ impl LayoutEngine {
         line_ctx: LineContext,
         intrinsic_pass: bool,
     ) -> LineContext {
-        let ((content_width_opt, content_height_opt), border, padding) = self
-            .resolve_base_content_size_and_spacing(
-                &node.style.size,
-                &node.style.spacing,
-                &node.style.box_sizing,
-                ctx,
-            );
+        let ((content_width_opt, content_height_opt), border, padding) =
+            self.resolve_base_content_size_and_spacing(node, ctx);
 
         self.layout_by_inner_display(
             node,
@@ -1052,10 +1131,9 @@ impl LayoutEngine {
             measure_ctx.containing_block_width = None;
             let (width, height) = self.measure_grid_item(node, &slot.item, &measure_ctx, true);
             let margins = match slot.item {
-                LayoutItem::Node(index) => self.resolve_margin(
-                    &node.children[index].node().unwrap().style.spacing,
-                    &measure_ctx,
-                ),
+                LayoutItem::Node(index) => {
+                    self.resolve_margin(node.children[index].node().unwrap(), &measure_ctx)
+                }
                 _ => EdgeOption::default(),
             }
             .unwrap_or_default();
@@ -1136,8 +1214,8 @@ impl LayoutEngine {
             self.viewport_height,
         );
 
-        let padding = self.resolve_padding(&node.style.spacing, ctx);
-        let border = self.resolve_border(&node.style.spacing, ctx);
+        let padding = self.resolve_padding(node, ctx);
+        let border = self.resolve_border(node, ctx);
 
         let children_width =
             columns.iter().sum::<f32>() + column_gap * column_count.saturating_sub(1) as f32;
@@ -1211,9 +1289,7 @@ impl LayoutEngine {
                 // A grid item contributes its outer (margin) size to track
                 // sizing (CSS Grid §12.5), so the cell size it needs includes
                 // its margins.
-                let margins = self
-                    .resolve_margin(&child.style.spacing, ctx)
-                    .unwrap_or_default();
+                let margins = self.resolve_margin(child, ctx).unwrap_or_default();
                 (
                     child.layout_box.width_box() + margins.left + margins.right,
                     child.layout_box.height_box() + margins.top + margins.bottom,
@@ -1297,7 +1373,7 @@ impl LayoutEngine {
                     }
 
                     let widths = self.intrinsic_widths_for_node(child, ctx);
-                    let margin = self.resolve_margin(&child.style.spacing, ctx);
+                    let margin = self.resolve_margin(child, ctx);
                     let margin_w = margin.left.unwrap_or(0.0) + margin.right.unwrap_or(0.0);
                     let outer_min = (widths.min + margin_w).max(0.0);
                     let outer_max = (widths.max + margin_w).max(0.0);
@@ -1360,8 +1436,8 @@ impl LayoutEngine {
             return IntrinsicWidths::default();
         }
 
-        let padding = self.resolve_padding(&style.spacing, ctx);
-        let border = self.resolve_border(&style.spacing, ctx);
+        let padding = self.resolve_padding(node, ctx);
+        let border = self.resolve_border(node, ctx);
         let pb_w = padding.left + padding.right + border.left + border.right;
 
         let mut content = match style.size.width.resolve_with(
@@ -1446,7 +1522,7 @@ impl LayoutEngine {
                         continue;
                     }
                     let widths = self.intrinsic_widths_for_node(child, ctx);
-                    let margin = self.resolve_margin(&child.style.spacing, ctx);
+                    let margin = self.resolve_margin(child, ctx);
                     widths.max + margin.left.unwrap_or(0.0) + margin.right.unwrap_or(0.0)
                 }
                 LayoutItem::Custom(index) => {
@@ -1500,7 +1576,7 @@ impl LayoutEngine {
                         continue;
                     }
                     let widths = self.intrinsic_widths_for_node(child, ctx);
-                    let margin = self.resolve_margin(&child.style.spacing, ctx);
+                    let margin = self.resolve_margin(child, ctx);
                     widths.max + margin.left.unwrap_or(0.0) + margin.right.unwrap_or(0.0)
                 }
                 LayoutItem::Custom(index) => {
@@ -1556,7 +1632,7 @@ impl LayoutEngine {
                         .item_style
                         .align_self
                         .unwrap_or(node.style.align_items);
-                    let margins = self.resolve_margin(&child.style.spacing, base_ctx);
+                    let margins = self.resolve_margin(child, base_ctx);
                     let resolved_margins = margins;
                     let justify_stretches = matches!(justify, JustifyItems::Stretch)
                         && resolved_margins.left.is_some()
@@ -1752,11 +1828,12 @@ impl LayoutEngine {
                 || node.style.position.kind.is_out_of_flow();
             let flow_space = match ctx.space.as_ref().filter(|_| !fresh_bfc) {
                 Some(parent) => FloatSpaceState {
-                    floats: Rc::clone(&parent.floats),
+                    floats: parent.floats.as_ref().map(Rc::clone),
                     origin: parent.origin,
                     line_width: outbox_width,
                 },
-                None => FloatSpaceState::fresh(outbox_width),
+                None if self.has_floats => FloatSpaceState::fresh(outbox_width),
+                None => FloatSpaceState::empty(outbox_width),
             };
 
             let base_ctx_for_child = InternalLayoutContext {
@@ -2002,7 +2079,7 @@ impl LayoutEngine {
             return;
         }
 
-        let child_margin = self.resolve_margin(&child_node.style.spacing, ctx);
+        let child_margin = self.resolve_margin(child_node, ctx);
         let EdgeOption {
             left: ml_opt,
             top,
@@ -2042,10 +2119,15 @@ impl LayoutEngine {
         let child_space = if child_node.style.display.inner() == Some(InnerDisplay::FlowRoot)
             || child_node.style.position.kind.is_out_of_flow()
         {
-            FloatSpaceState::fresh(available_for_child.unwrap_or(outbox_width))
+            let lw = available_for_child.unwrap_or(outbox_width);
+            if self.has_floats {
+                FloatSpaceState::fresh(lw)
+            } else {
+                FloatSpaceState::empty(lw)
+            }
         } else if child_is_block {
-            let c_border = self.resolve_border(&child_node.style.spacing, ctx);
-            let c_padding = self.resolve_padding(&child_node.style.spacing, ctx);
+            let c_border = self.resolve_border(child_node, ctx);
+            let c_padding = self.resolve_padding(child_node, ctx);
             // The vertical origin is the child's content-box top in the shared
             // formatting context, so its line boxes wrap around any float they
             // overlap. It mirrors the margin-collapse logic applied when the
@@ -2071,7 +2153,7 @@ impl LayoutEngine {
                 + c_border.top
                 + c_padding.top;
             FloatSpaceState {
-                floats: Rc::clone(&flow_space.floats),
+                floats: flow_space.floats.as_ref().map(Rc::clone),
                 origin: (
                     flow_space.origin.0
                         + ml_opt.unwrap_or_default()
@@ -2084,7 +2166,7 @@ impl LayoutEngine {
         } else {
             // Inline-level: the line-space origin follows the current cursor.
             FloatSpaceState {
-                floats: Rc::clone(&flow_space.floats),
+                floats: flow_space.floats.as_ref().map(Rc::clone),
                 origin: (
                     flow_space.origin.0 + state.cursor.x,
                     flow_space.origin.1 + state.cursor.y,
@@ -2308,7 +2390,11 @@ impl LayoutEngine {
             available_width: Some(avail_w),
             parent_assigned_border_width: None,
             parent_assigned_border_height: None,
-            space: Some(FloatSpaceState::fresh(avail_w)),
+            space: Some(if self.has_floats {
+                FloatSpaceState::fresh(avail_w)
+            } else {
+                FloatSpaceState::empty(avail_w)
+            }),
             viewport_width: ctx.viewport_width,
             viewport_height: ctx.viewport_height,
             ..Default::default()
@@ -2366,7 +2452,7 @@ impl LayoutEngine {
             };
         }
 
-        let child_margin = self.resolve_margin(&child_node.style.spacing, ctx);
+        let child_margin = self.resolve_margin(child_node, ctx);
         let ml = child_margin.left.unwrap_or_default();
         let mr = child_margin.right.unwrap_or_default();
         let mt = child_margin.top.unwrap_or_default();
@@ -2898,13 +2984,60 @@ impl LayoutEngine {
         ctx: &InternalLayoutContext,
         line_ctx: LineContext,
         content_size_opt: (Option<f32>, Option<f32>),
-        _border: Edge,
-        _padding: Edge,
+        border: Edge,
+        padding: Edge,
         intrinsic_pass: bool,
     ) -> LineContext {
-        let axis = Axis::from_flex_direction(&node.style.flex_direction);
-
         let (content_width_opt, content_height_opt) = content_size_opt;
+
+        if node.children.is_empty() {
+            let final_width = content_width_opt.unwrap_or_else(|| {
+                let pb_w = padding.left + padding.right + border.left + border.right;
+                self.apply_size_constraints(
+                    0.0,
+                    &node.style.size,
+                    ctx,
+                    true,
+                    &node.style.box_sizing,
+                    pb_w,
+                )
+            });
+            let final_height = content_height_opt.unwrap_or_else(|| {
+                let pb_h = padding.top + padding.bottom + border.top + border.bottom;
+                self.apply_size_constraints(
+                    0.0,
+                    &node.style.size,
+                    ctx,
+                    false,
+                    &node.style.box_sizing,
+                    pb_h,
+                )
+            });
+            node.layout_box = LayoutBox::BlockBox(create_box_model(
+                final_width,
+                final_height,
+                0.0,
+                0.0,
+                padding,
+                border,
+            ));
+            return LineContext {
+                end_pos: match node.style.display.outer() {
+                    Some(OuterDisplay::Block) => {
+                        (0.0, line_ctx.end_pos.1 + node.layout_box.height_box())
+                    }
+                    _ => (
+                        line_ctx.end_pos.0 + node.layout_box.width_box(),
+                        line_ctx.end_pos.1,
+                    ),
+                },
+                current_x: line_ctx.current_x + node.layout_box.width_box(),
+                margin_start: 0.0,
+                margin_end: 0.0,
+            };
+        }
+
+        let axis = Axis::from_flex_direction(&node.style.flex_direction);
 
         let base_ctx_for_children = InternalLayoutContext {
             containing_block_width: content_width_opt,
@@ -2933,34 +3066,30 @@ impl LayoutEngine {
         // flex container with a declared height reports only its children's
         // height to intrinsic ancestors (e.g. an auto grid row), which then
         // sizes the row too short and clips/overflows the content.
-        let width_before_constraints = content_width_opt.unwrap_or(children_width);
-        let height_before_constraints = content_height_opt.unwrap_or(children_height);
 
-        // Apply min/max (resolve padding/border early for box-sizing adjustment)
-        let flex_padding = self.resolve_padding(&node.style.spacing, ctx);
-        let flex_border = self.resolve_border(&node.style.spacing, ctx);
-        let flex_pb_w =
-            flex_padding.left + flex_padding.right + flex_border.left + flex_border.right;
-        let flex_pb_h =
-            flex_padding.top + flex_padding.bottom + flex_border.top + flex_border.bottom;
+        let final_width = content_width_opt.unwrap_or_else(|| {
+            let pb_w = padding.left + padding.right + border.left + border.right;
+            self.apply_size_constraints(
+                children_width,
+                &node.style.size,
+                ctx,
+                true,
+                &node.style.box_sizing,
+                pb_w,
+            )
+        });
 
-        let final_width = self.apply_size_constraints(
-            width_before_constraints,
-            &node.style.size,
-            ctx,
-            true,
-            &node.style.box_sizing,
-            flex_pb_w,
-        );
-
-        let final_height = self.apply_size_constraints(
-            height_before_constraints,
-            &node.style.size,
-            ctx,
-            false,
-            &node.style.box_sizing,
-            flex_pb_h,
-        );
+        let final_height = content_height_opt.unwrap_or_else(|| {
+            let pb_h = padding.top + padding.bottom + border.top + border.bottom;
+            self.apply_size_constraints(
+                children_height,
+                &node.style.size,
+                ctx,
+                false,
+                &node.style.box_sizing,
+                pb_h,
+            )
+        });
 
         // Detect whether constraints changed size
         let relayout_needed = (Some(final_width) != content_width_opt
@@ -3008,19 +3137,14 @@ impl LayoutEngine {
         }
 
         // Create box model
-        node.layout_box = {
-            let padding = self.resolve_padding(&node.style.spacing, ctx);
-            let border = self.resolve_border(&node.style.spacing, ctx);
-
-            LayoutBox::BlockBox(create_box_model(
-                final_width,
-                final_height,
-                children_width,
-                children_height,
-                padding,
-                border,
-            ))
-        };
+        node.layout_box = LayoutBox::BlockBox(create_box_model(
+            final_width,
+            final_height,
+            children_width,
+            children_height,
+            padding,
+            border,
+        ));
 
         if !intrinsic_pass {
             self.position_flex_children(node, axis, ctx);
@@ -3041,30 +3165,6 @@ impl LayoutEngine {
             }
             if node.style.size.height == LengthOrAuto::Auto {
                 self.expand_auto_flex_height_to_children(node);
-            }
-
-            // Rebuild the box model with corrected dimensions.
-            let padding = self.resolve_padding(&node.style.spacing, ctx);
-            let border = self.resolve_border(&node.style.spacing, ctx);
-            if let Some(model) = node.layout_box.iter().next() {
-                let children_width = model.children_box.width;
-                let children_height = model.children_box.height;
-                node.layout_box = LayoutBox::BlockBox(create_box_model(
-                    node.layout_box.width_box()
-                        - border.left
-                        - border.right
-                        - padding.left
-                        - padding.right,
-                    node.layout_box.height_box()
-                        - border.top
-                        - border.bottom
-                        - padding.top
-                        - padding.bottom,
-                    children_width,
-                    children_height,
-                    padding,
-                    border,
-                ));
             }
         }
 
@@ -3189,6 +3289,9 @@ impl LayoutEngine {
         base_ctx_for_children: &InternalLayoutContext,
     ) -> (f32, f32) {
         self.layout_out_of_flow_node_children(node, base_ctx_for_children, intrinsic_pass);
+        // A previous container's plan must not be reused if this pass returns
+        // early (no items) or only measured intrinsically.
+        self.flex_plan_ready.set(false);
 
         let mut flex_items = std::mem::take(&mut node.items_buf);
         flex_items.clear();
@@ -3214,23 +3317,62 @@ impl LayoutEngine {
         // Reuse scratch buffer to avoid per-flex-container heap allocations.
         // Take ownership of the Vec so the RefMut is released immediately,
         // preventing reentrant borrow panics in nested flex containers.
-        let mut states: Vec<FlexItemState> = {
-            let mut scratch = self.flex_states.borrow_mut();
-            scratch.clear();
-            scratch.resize(flex_items.len(), FlexItemState::default());
-            std::mem::take(&mut *scratch)
-        };
+        let mut states = take_scratch(&self.flex_states);
+        states.resize(flex_items.len(), FlexItemState::default());
         self.init_flex_item_states(node, axis, base_ctx_for_children, &flex_items, &mut states);
 
-        let line_ranges =
-            collect_flex_line_ranges_from_states(&states, gap, cbm, node.style.flex_wrap);
+        let single_line = node.style.flex_wrap == FlexWrap::NoWrap || cbm.is_none();
+        if single_line {
+            self.resolve_flex_line(node, &flex_items, &mut states, gap, cbm);
+            let line_cross = if node.style.flex_wrap == FlexWrap::NoWrap {
+                base_ctx_for_children.containing_block_cross(axis)
+            } else {
+                None
+            };
+            let res = self.finalize_flex_children_layout(
+                node,
+                axis,
+                base_ctx_for_children,
+                intrinsic_pass,
+                &flex_items,
+                &states,
+                line_cross,
+                0.0,
+            );
+            // Only the no-wrap single-line path records a plan: it is the
+            // path measurements showed it pays for, and keeping wrapped
+            // containers on the direct computation avoids carrying a second
+            // line-plan consumer for every wrap/align-content case.
+            if !intrinsic_pass && node.style.flex_wrap == FlexWrap::NoWrap {
+                self.store_flex_plan(
+                    &states,
+                    &[FlexLinePlan {
+                        range: 0..states.len(),
+                        cross: res.1,
+                        main_total: res.0,
+                    }],
+                );
+            }
+            restore_scratch(&self.flex_states, states);
+            node.items_buf = flex_items;
+            return res;
+        }
+
+        let mut line_ranges = take_scratch(&self.flex_line_ranges);
+        collect_flex_line_ranges_from_states_into(
+            &states,
+            gap,
+            cbm,
+            node.style.flex_wrap,
+            &mut line_ranges,
+        );
         let cross_gap = axis
             .cross_gap(&node.style)
             .resolve_with(base_ctx_for_children.containing_block_cross(axis), vw, vh)
             .unwrap_or(0.0)
             .max(0.0);
 
-        let mut resolved_lines = Vec::with_capacity(line_ranges.len());
+        let mut resolved_lines = take_scratch(&self.flex_resolved_lines);
         let mut max_main: f32 = 0.0;
         let mut total_cross: f32 = 0.0;
 
@@ -3238,11 +3380,6 @@ impl LayoutEngine {
             let (start, end) = (range.start, range.end);
             let items = &flex_items[start..end];
             self.resolve_flex_line(node, items, &mut states[start..end], gap, cbm);
-            let line_cross = if node.style.flex_wrap == FlexWrap::NoWrap {
-                base_ctx_for_children.containing_block_cross(axis)
-            } else {
-                None
-            };
             let (main, cross) = self.finalize_flex_children_layout(
                 node,
                 axis,
@@ -3250,27 +3387,30 @@ impl LayoutEngine {
                 intrinsic_pass,
                 items,
                 &states[start..end],
-                line_cross,
+                None,
                 0.0,
             );
             max_main = max_main.max(main);
             total_cross += cross;
-            resolved_lines.push((range.clone(), cross));
+            resolved_lines.push(FlexLinePlan {
+                range: range.clone(),
+                cross,
+                main_total: main,
+            });
         }
 
         total_cross += cross_gap * resolved_lines.len().saturating_sub(1) as f32;
 
-        if node.style.flex_wrap != FlexWrap::NoWrap
-            && node.style.align_content == AlignContent::Stretch
+        if node.style.align_content == AlignContent::Stretch
             && let Some(container_cross) = base_ctx_for_children.containing_block_cross(axis)
         {
             let extra =
                 (container_cross - total_cross).max(0.0) / resolved_lines.len().max(1) as f32;
             if extra > EPSILON {
                 total_cross = cross_gap * resolved_lines.len().saturating_sub(1) as f32;
-                for (range, cross) in &mut resolved_lines {
-                    let (start, end) = (range.start, range.end);
-                    *cross += extra;
+                for line in &mut resolved_lines {
+                    let (start, end) = (line.range.start, line.range.end);
+                    line.cross += extra;
                     let (main, final_cross) = self.finalize_flex_children_layout(
                         node,
                         axis,
@@ -3278,18 +3418,34 @@ impl LayoutEngine {
                         intrinsic_pass,
                         &flex_items[start..end],
                         &states[start..end],
-                        Some(*cross),
+                        Some(line.cross),
                         extra,
                     );
                     max_main = max_main.max(main);
-                    *cross = final_cross.max(*cross);
-                    total_cross += *cross;
+                    line.cross = final_cross.max(line.cross);
+                    line.main_total = main;
+                    total_cross += line.cross;
                 }
             }
         }
 
+        restore_scratch(&self.flex_resolved_lines, resolved_lines);
+        restore_scratch(&self.flex_line_ranges, line_ranges);
+        restore_scratch(&self.flex_states, states);
         node.items_buf = flex_items;
         (max_main, total_cross)
+    }
+
+    /// Records the sizing pass's resolved items and lines so the positioning
+    /// pass can reuse them.
+    fn store_flex_plan(&self, states: &[FlexItemState], lines: &[FlexLinePlan]) {
+        let mut plan_states = take_scratch(&self.flex_plan_states);
+        plan_states.extend_from_slice(states);
+        let mut plan_lines = take_scratch(&self.flex_plan_lines);
+        plan_lines.extend_from_slice(lines);
+        restore_scratch(&self.flex_plan_states, plan_states);
+        restore_scratch(&self.flex_plan_lines, plan_lines);
+        self.flex_plan_ready.set(true);
     }
 
     fn resolve_flex_line(
@@ -3351,9 +3507,7 @@ impl LayoutEngine {
                 LayoutItem::Node(index) => {
                     let child = node.children[index].node().unwrap();
                     let tuple = (child.layout_box.width_box(), child.layout_box.height_box());
-                    let margin = self
-                        .resolve_margin(&child.style.spacing, ctx)
-                        .unwrap_or_default();
+                    let margin = self.resolve_margin(child, ctx).unwrap_or_default();
                     let margin_main = axis.edge_main(&margin);
                     axis.tuple_main(tuple) + margin_main.0 + margin_main.1
                 }
@@ -3416,9 +3570,7 @@ impl LayoutEngine {
                 LayoutItem::Node(index) => {
                     let child = node.children[index].node().unwrap();
                     let tuple = (child.layout_box.width_box(), child.layout_box.height_box());
-                    let margin = self
-                        .resolve_margin(&child.style.spacing, ctx)
-                        .unwrap_or_default();
+                    let margin = self.resolve_margin(child, ctx).unwrap_or_default();
                     let margin_cross = match axis {
                         Axis::Horizontal => margin.top + margin.bottom,
                         Axis::Vertical => margin.left + margin.right,
@@ -3503,24 +3655,33 @@ impl LayoutEngine {
         axis: Axis,
         ctx: &InternalLayoutContext,
         index: usize,
+        state: Option<&FlexItemState>,
         placement: &mut FlexPlacementCtx,
     ) {
         let child_node = node.children[index].node_mut().unwrap();
 
-        let child_margin = self
-            .resolve_margin(&child_node.style.spacing, ctx)
-            .unwrap_or_default();
-        let (margin_start_resolved, margin_end_resolved) = axis.edge_main(&child_margin);
+        // The sizing pass already resolved this item's margins; only the
+        // fallback path has to consult the style.
+        let resolved_margin = state
+            .is_none()
+            .then(|| self.resolve_margin(child_node, ctx).unwrap_or_default());
+        let (margin_start_resolved, margin_end_resolved) = match state {
+            Some(state) => state.main_margin,
+            None => axis.edge_main(resolved_margin.as_ref().unwrap()),
+        };
 
-        let (margin_start_auto, margin_end_auto) = match axis {
-            Axis::Horizontal => (
-                child_node.style.spacing.margin_left == crate::LengthOrAuto::Auto,
-                child_node.style.spacing.margin_right == crate::LengthOrAuto::Auto,
-            ),
-            Axis::Vertical => (
-                child_node.style.spacing.margin_top == crate::LengthOrAuto::Auto,
-                child_node.style.spacing.margin_bottom == crate::LengthOrAuto::Auto,
-            ),
+        let (margin_start_auto, margin_end_auto) = match state {
+            Some(state) => (state.main_margin_start_auto, state.main_margin_end_auto),
+            None => match axis {
+                Axis::Horizontal => (
+                    child_node.style.spacing.margin_left == crate::LengthOrAuto::Auto,
+                    child_node.style.spacing.margin_right == crate::LengthOrAuto::Auto,
+                ),
+                Axis::Vertical => (
+                    child_node.style.spacing.margin_top == crate::LengthOrAuto::Auto,
+                    child_node.style.spacing.margin_bottom == crate::LengthOrAuto::Auto,
+                ),
+            },
         };
 
         let margin_start = if margin_start_auto {
@@ -3557,17 +3718,36 @@ impl LayoutEngine {
         ));
         let available_cross = axis.rect_cross(&placement.content_box);
 
-        let margin_cross_start_auto = match axis {
-            Axis::Horizontal => child_node.style.spacing.margin_top == crate::LengthOrAuto::Auto,
-            Axis::Vertical => child_node.style.spacing.margin_left == crate::LengthOrAuto::Auto,
+        let (margin_cross_start_auto, margin_cross_end_auto) = match state {
+            Some(state) => (state.cross_margin_start_auto, state.cross_margin_end_auto),
+            None => (
+                match axis {
+                    Axis::Horizontal => {
+                        child_node.style.spacing.margin_top == crate::LengthOrAuto::Auto
+                    }
+                    Axis::Vertical => {
+                        child_node.style.spacing.margin_left == crate::LengthOrAuto::Auto
+                    }
+                },
+                match axis {
+                    Axis::Horizontal => {
+                        child_node.style.spacing.margin_bottom == crate::LengthOrAuto::Auto
+                    }
+                    Axis::Vertical => {
+                        child_node.style.spacing.margin_right == crate::LengthOrAuto::Auto
+                    }
+                },
+            ),
         };
-        let margin_cross_end_auto = match axis {
-            Axis::Horizontal => child_node.style.spacing.margin_bottom == crate::LengthOrAuto::Auto,
-            Axis::Vertical => child_node.style.spacing.margin_right == crate::LengthOrAuto::Auto,
-        };
-        let (margin_cross_start, margin_cross_end) = match axis {
-            Axis::Horizontal => (child_margin.top, child_margin.bottom),
-            Axis::Vertical => (child_margin.left, child_margin.right),
+        let (margin_cross_start, margin_cross_end) = match state {
+            Some(state) => state.cross_margin,
+            None => {
+                let margin = resolved_margin.as_ref().unwrap();
+                match axis {
+                    Axis::Horizontal => (margin.top, margin.bottom),
+                    Axis::Vertical => (margin.left, margin.right),
+                }
+            }
         };
 
         let cross_offset = if margin_cross_start_auto || margin_cross_end_auto {
@@ -3823,21 +4003,43 @@ impl LayoutEngine {
             return;
         }
 
-        let mut outer_main_sizes = Vec::with_capacity(items.len());
-        for item in &items {
-            outer_main_sizes.push(self.flex_children_main_total(
+        let reversed_main = Axis::is_reversed(&node.style.flex_direction);
+
+        // The sizing pass records the resolved item margins and the single
+        // line's main total for no-wrap containers, so positioning reuses them
+        // instead of re-resolving margins and rescanning the children.
+        let plan_states = take_scratch(&self.flex_plan_states);
+        let plan_lines = take_scratch(&self.flex_plan_lines);
+        let plan_ready = self.flex_plan_ready.replace(false);
+        let plan_ok = plan_ready && plan_states.len() == items.len() && !plan_lines.is_empty();
+
+        if node.style.flex_wrap == FlexWrap::NoWrap {
+            let line_cross = axis.rect_cross(&content_box);
+            let children_main_total = if plan_ok {
+                plan_lines[0].main_total
+            } else {
+                self.flex_children_main_total(node, axis, ctx, &items)
+            };
+            let line_states = plan_ok.then(|| plan_states.as_slice());
+            self.position_flex_line(
                 node,
                 axis,
                 ctx,
-                std::slice::from_ref(item),
-            ));
+                content_box,
+                gap,
+                &items,
+                line_states,
+                children_main_total,
+                line_cross,
+                0.0,
+                reversed_main,
+            );
+            restore_scratch(&self.flex_plan_lines, plan_lines);
+            restore_scratch(&self.flex_plan_states, plan_states);
+            node.items_buf = items;
+            return;
         }
-        let line_ranges = collect_flex_line_ranges(
-            &outer_main_sizes,
-            gap,
-            Some(axis.rect_main(&content_box)),
-            node.style.flex_wrap,
-        );
+
         let cross_gap = axis
             .cross_gap(&node.style)
             .resolve_with(
@@ -3847,36 +4049,63 @@ impl LayoutEngine {
             )
             .unwrap_or(0.0)
             .max(0.0);
-        let mut line_cross_sizes: Vec<f32> = line_ranges
-            .iter()
-            .map(|range| self.flex_children_cross_max(node, axis, ctx, &items[range.clone()]))
-            .collect();
 
-        if node.style.flex_wrap == FlexWrap::NoWrap {
-            line_cross_sizes[0] = axis.rect_cross(&content_box);
+        // Wrapped containers recompute their lines here; the sizing pass does
+        // not record a plan for them.
+        let mut lines: Vec<FlexLinePlan> = Vec::new();
+        {
+            let mut outer_main_sizes = take_scratch(&self.flex_outer_main_sizes);
+            outer_main_sizes.reserve(items.len());
+            for item in &items {
+                outer_main_sizes.push(self.flex_children_main_total(
+                    node,
+                    axis,
+                    ctx,
+                    std::slice::from_ref(item),
+                ));
+            }
+
+            let mut line_ranges = take_scratch(&self.flex_line_ranges);
+            collect_flex_line_ranges_into(
+                &outer_main_sizes,
+                gap,
+                Some(axis.rect_main(&content_box)),
+                node.style.flex_wrap,
+                &mut line_ranges,
+            );
+            lines.reserve(line_ranges.len());
+            for range in &line_ranges {
+                lines.push(FlexLinePlan {
+                    range: range.clone(),
+                    cross: self.flex_children_cross_max(node, axis, ctx, &items[range.clone()]),
+                    main_total: outer_main_sizes[range.clone()].iter().sum::<f32>()
+                        + gap * range.len().saturating_sub(1) as f32,
+                });
+            }
+            restore_scratch(&self.flex_line_ranges, line_ranges);
+            restore_scratch(&self.flex_outer_main_sizes, outer_main_sizes);
         }
-
-        let cross_gaps_total = cross_gap * line_ranges.len().saturating_sub(1) as f32;
+        let cross_gaps_total = cross_gap * lines.len().saturating_sub(1) as f32;
+        let mut line_cross_sizes = take_scratch(&self.flex_line_cross_sizes);
+        line_cross_sizes.extend(lines.iter().map(|line| line.cross));
         let remaining_cross =
             axis.rect_cross(&content_box) - line_cross_sizes.iter().sum::<f32>() - cross_gaps_total;
         let (cross_start, cross_between, cross_stretch) =
-            resolve_align_content(node.style.align_content, remaining_cross, line_ranges.len());
+            resolve_align_content(node.style.align_content, remaining_cross, lines.len());
         if cross_stretch > 0.0 {
             for size in &mut line_cross_sizes {
                 *size += cross_stretch;
             }
         }
 
-        let reversed_main = Axis::is_reversed(&node.style.flex_direction);
         let mut cross_cursor = if node.style.flex_wrap == FlexWrap::WrapReverse {
             axis.rect_cross(&content_box) - cross_start
         } else {
             cross_start
         };
 
-        for (line_index, range) in line_ranges.into_iter().enumerate() {
-            let children_main_total = outer_main_sizes[range.clone()].iter().sum::<f32>();
-            let line_items = &items[range];
+        for (line_index, line) in lines.iter().enumerate() {
+            let line_items = &items[line.range.clone()];
             let line_cross = line_cross_sizes[line_index];
             let line_cross_pos = if node.style.flex_wrap == FlexWrap::WrapReverse {
                 cross_cursor -= line_cross;
@@ -3884,72 +4113,20 @@ impl LayoutEngine {
             } else {
                 cross_cursor
             };
-            let line_box = match axis {
-                Axis::Horizontal => Rect {
-                    x: content_box.x,
-                    y: content_box.y,
-                    width: content_box.width,
-                    height: line_cross,
-                },
-                Axis::Vertical => Rect {
-                    x: content_box.x,
-                    y: content_box.y,
-                    width: line_cross,
-                    height: content_box.height,
-                },
-            };
 
-            let gaps_total = gap * line_items.len().saturating_sub(1) as f32;
-            let remaining_space = axis.rect_main(&line_box) - children_main_total - gaps_total;
-            let auto_margin_count = self.count_main_axis_auto_margins(node, axis, line_items);
-            let has_auto_margins = auto_margin_count > 0;
-            let auto_unit = if has_auto_margins {
-                remaining_space.max(0.0) / auto_margin_count as f32
-            } else {
-                0.0
-            };
-            let (start_offset, gap_between) = if has_auto_margins {
-                (0.0, 0.0)
-            } else {
-                resolve_justify_content(
-                    node.style.justify_content,
-                    remaining_space,
-                    line_items.len(),
-                )
-            };
-            let use_reversed_alg =
-                reversed_main && !matches!(node.style.justify_content, JustifyContent::End);
-            let cursor_main = if use_reversed_alg {
-                axis.rect_main(&line_box) - start_offset
-            } else if reversed_main {
-                0.0
-            } else {
-                start_offset
-            };
-            let mut placement = FlexPlacementCtx {
-                content_box: line_box,
-                line_cross_offset: line_cross_pos,
-                cursor_main,
-                auto_unit,
-                gap_between,
+            self.position_flex_line(
+                node,
+                axis,
+                ctx,
+                content_box,
                 gap,
-                reversed: use_reversed_alg,
-            };
-
-            for item in line_items.iter().cloned() {
-                match item {
-                    LayoutItem::Node(index) => {
-                        self.position_flex_node_child(node, axis, ctx, index, &mut placement)
-                    }
-                    LayoutItem::Fragments(start, end) => {
-                        let range = start..end;
-                        self.position_flex_fragments(node, axis, range, &mut placement)
-                    }
-                    LayoutItem::Custom(index) => {
-                        self.position_flex_custom(node, axis, ctx, index, &mut placement)
-                    }
-                }
-            }
+                line_items,
+                None,
+                line.main_total,
+                line_cross,
+                line_cross_pos,
+                reversed_main,
+            );
 
             if node.style.flex_wrap == FlexWrap::WrapReverse {
                 cross_cursor -= cross_gap + cross_between;
@@ -3958,7 +4135,106 @@ impl LayoutEngine {
             }
         }
 
+        restore_scratch(&self.flex_line_cross_sizes, line_cross_sizes);
+        restore_scratch(&self.flex_plan_lines, plan_lines);
+        restore_scratch(&self.flex_plan_states, plan_states);
         node.items_buf = items;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn position_flex_line(
+        &self,
+        node: &mut LayoutNode,
+        axis: Axis,
+        ctx: &InternalLayoutContext,
+        content_box: Rect,
+        gap: f32,
+        line_items: &[LayoutItem],
+        states: Option<&[FlexItemState]>,
+        children_main_total: f32,
+        line_cross: f32,
+        line_cross_pos: f32,
+        reversed_main: bool,
+    ) {
+        let line_box = match axis {
+            Axis::Horizontal => Rect {
+                x: content_box.x,
+                y: content_box.y,
+                width: content_box.width,
+                height: line_cross,
+            },
+            Axis::Vertical => Rect {
+                x: content_box.x,
+                y: content_box.y,
+                width: line_cross,
+                height: content_box.height,
+            },
+        };
+
+        let gaps_total = gap * line_items.len().saturating_sub(1) as f32;
+        let remaining_space = axis.rect_main(&line_box) - children_main_total - gaps_total;
+        let auto_margin_count = match states {
+            Some(states) => states
+                .iter()
+                .map(|state| {
+                    state.main_margin_start_auto as usize + state.main_margin_end_auto as usize
+                })
+                .sum(),
+            None => self.count_main_axis_auto_margins(node, axis, line_items),
+        };
+        let has_auto_margins = auto_margin_count > 0;
+        let auto_unit = if has_auto_margins {
+            remaining_space.max(0.0) / auto_margin_count as f32
+        } else {
+            0.0
+        };
+        let (start_offset, gap_between) = if has_auto_margins {
+            (0.0, 0.0)
+        } else {
+            resolve_justify_content(
+                node.style.justify_content,
+                remaining_space,
+                line_items.len(),
+            )
+        };
+        let use_reversed_alg =
+            reversed_main && !matches!(node.style.justify_content, JustifyContent::End);
+        let cursor_main = if use_reversed_alg {
+            axis.rect_main(&line_box) - start_offset
+        } else if reversed_main {
+            0.0
+        } else {
+            start_offset
+        };
+        let mut placement = FlexPlacementCtx {
+            content_box: line_box,
+            line_cross_offset: line_cross_pos,
+            cursor_main,
+            auto_unit,
+            gap_between,
+            gap,
+            reversed: use_reversed_alg,
+        };
+
+        for (item_index, item) in line_items.iter().cloned().enumerate() {
+            match item {
+                LayoutItem::Node(index) => self.position_flex_node_child(
+                    node,
+                    axis,
+                    ctx,
+                    index,
+                    states.and_then(|states| states.get(item_index)),
+                    &mut placement,
+                ),
+                LayoutItem::Fragments(start, end) => {
+                    let range = start..end;
+                    self.position_flex_fragments(node, axis, range, &mut placement)
+                }
+                LayoutItem::Custom(index) => {
+                    self.position_flex_custom(node, axis, ctx, index, &mut placement)
+                }
+            }
+        }
     }
 
     fn layout_out_of_flow_node_children(
@@ -4107,9 +4383,12 @@ impl LayoutEngine {
         states: &mut [FlexItemState],
     ) -> f32 {
         let cbm = base_ctx_for_children.containing_block_main(axis);
+        let cbc = base_ctx_for_children.containing_block_cross(axis);
         let vw = self.viewport_width;
         let vh = self.viewport_height;
         let mut total_grow = 0.0;
+
+        let base_ctx_for_children_align_items = node.style.align_items;
 
         for (item, state) in flex_items.iter().zip(states.iter_mut()) {
             match *item {
@@ -4117,21 +4396,75 @@ impl LayoutEngine {
                     let ctx = base_ctx_for_children;
                     let node = node.children.get_mut(index).unwrap().node_mut().unwrap();
 
-                    let padding = self.resolve_padding(&node.style.spacing, ctx);
+                    let padding = self.resolve_padding(node, ctx);
                     state.main_padding = axis.edge_main(&padding);
 
-                    let border = self.resolve_border(&node.style.spacing, ctx);
+                    let border = self.resolve_border(node, ctx);
                     state.main_border = axis.edge_main(&border);
 
-                    let margin = self
-                        .resolve_margin(&node.style.spacing, ctx)
-                        .unwrap_or_default();
+                    let margin = self.resolve_margin(node, ctx).unwrap_or_default();
                     state.main_margin = axis.edge_main(&margin);
+                    let (main_start_auto, main_end_auto) = match axis {
+                        Axis::Horizontal => (
+                            node.style.spacing.margin_left == LengthOrAuto::Auto,
+                            node.style.spacing.margin_right == LengthOrAuto::Auto,
+                        ),
+                        Axis::Vertical => (
+                            node.style.spacing.margin_top == LengthOrAuto::Auto,
+                            node.style.spacing.margin_bottom == LengthOrAuto::Auto,
+                        ),
+                    };
+                    state.main_margin_start_auto = main_start_auto;
+                    state.main_margin_end_auto = main_end_auto;
+                    state.cross_margin = match axis {
+                        Axis::Horizontal => (margin.top, margin.bottom),
+                        Axis::Vertical => (margin.left, margin.right),
+                    };
+                    state.cross_margin_start_auto =
+                        axis.margin_cross_start(&node.style.spacing) == &LengthOrAuto::Auto;
+                    state.cross_margin_end_auto =
+                        axis.margin_cross_end(&node.style.spacing) == &LengthOrAuto::Auto;
 
                     state.main_min = axis.min_main(&node.style.size).resolve_with(cbm, vw, vh);
                     state.main_max = axis.max_main(&node.style.size).resolve_with(cbm, vw, vh);
 
                     let basis = node.style.item_style.flex_basis.resolve_with(cbm, vw, vh);
+
+                    // A stretched item is laid out at the line's cross size
+                    // anyway, so measuring it against that size up front keeps
+                    // the measurement from recursing into the subtree with an
+                    // indefinite cross size.
+                    let assigned_cross = cbc.and_then(|cross| {
+                        let aligned = node
+                            .style
+                            .item_style
+                            .align_self
+                            .unwrap_or(base_ctx_for_children_align_items);
+                        if aligned != AlignItems::Stretch
+                            || axis.size_cross(&node.style.size) != &LengthOrAuto::Auto
+                        {
+                            return None;
+                        }
+                        let start = axis
+                            .margin_cross_start(&node.style.spacing)
+                            .resolve_with(cbc, vw, vh)?;
+                        let end = axis
+                            .margin_cross_end(&node.style.spacing)
+                            .resolve_with(cbc, vw, vh)?;
+                        Some((cross - start - end).max(0.0))
+                    });
+                    let measured_ctx = InternalLayoutContext {
+                        space: base_ctx_for_children.space.clone(),
+                        parent_assigned_border_width: match axis {
+                            Axis::Horizontal => None,
+                            Axis::Vertical => assigned_cross,
+                        },
+                        parent_assigned_border_height: match axis {
+                            Axis::Horizontal => assigned_cross,
+                            Axis::Vertical => None,
+                        },
+                        ..*base_ctx_for_children
+                    };
 
                     let base_content_main = match basis {
                         Some(v) => {
@@ -4147,12 +4480,8 @@ impl LayoutEngine {
                             // This prevents nested growing flex items from collapsing below their
                             // content's required size.
                             if cbm.is_none() && node.style.item_style.flex_grow > 0.0 {
-                                let _ = self.layout_node(
-                                    node,
-                                    base_ctx_for_children,
-                                    EMPTY_LINE_CONTEXT,
-                                    true,
-                                );
+                                let _ =
+                                    self.layout_node(node, &measured_ctx, EMPTY_LINE_CONTEXT, true);
                                 let content_main =
                                     axis.rect_main(&layout_box_content_box(&node.layout_box));
                                 v.max(content_main)
@@ -4177,7 +4506,7 @@ impl LayoutEngine {
                                 None => {
                                     let _ = self.layout_node(
                                         node,
-                                        base_ctx_for_children,
+                                        &measured_ctx,
                                         EMPTY_LINE_CONTEXT,
                                         true,
                                     );
@@ -4421,7 +4750,7 @@ impl LayoutEngine {
                         self.layout_node(child, &ctx_for_child, EMPTY_LINE_CONTEXT, intrinsic_pass);
 
                     let margin = self
-                        .resolve_margin(&child.style.spacing, base_ctx_for_children)
+                        .resolve_margin(child, base_ctx_for_children)
                         .unwrap_or_default();
                     let (main_margin_start, main_margin_end) = axis.edge_main(&margin);
                     let cross_margin = match axis {
@@ -4660,13 +4989,14 @@ impl LayoutEngine {
     /// ((content_width_opt, content_height_opt), border, padding)
     fn resolve_base_content_size_and_spacing(
         &self,
-        size_style: &crate::SizeStyle,
-        spacing: &crate::Spacing,
-        box_sizing: &BoxSizing,
+        node: &LayoutNode,
         ctx: &InternalLayoutContext,
     ) -> ((Option<f32>, Option<f32>), Edge, Edge) {
-        let border = self.resolve_border(spacing, ctx);
-        let padding = self.resolve_padding(spacing, ctx);
+        let size_style = &node.style.size;
+        let box_sizing = &node.style.box_sizing;
+        let SpacingResolution {
+            border, padding, ..
+        } = self.resolve_spacing(node, ctx);
 
         let vw = self.viewport_width;
         let vh = self.viewport_height;
@@ -4733,6 +5063,7 @@ impl LayoutEngine {
     }
 
     /// Applies min/max size constraints to a dimension value.
+    #[inline]
     fn apply_size_constraints(
         &self,
         value: f32,
@@ -4767,77 +5098,76 @@ impl LayoutEngine {
         clamp(value, min_constraint, max_constraint)
     }
 
+    /// Resolves a node's padding, border and margins, memoized on the node.
+    ///
+    /// A node's spacing is queried several times per pass (base size, flex
+    /// item setup, flow placement, intrinsic widths), and every query walks
+    /// twelve `Length` values. The resolved edges only depend on the node's own
+    /// style and on the containing block and viewport captured in
+    /// [`SpacingKey`], so the result is computed once and reused.
     #[inline]
-    fn resolve_padding(&self, spacing: &Spacing, ctx: &InternalLayoutContext) -> Edge {
-        let containing_width = ctx.containing_block_width;
+    fn resolve_spacing(&self, node: &LayoutNode, ctx: &InternalLayoutContext) -> SpacingResolution {
+        let key = SpacingKey::new(
+            node.subtree_hash,
+            ctx.containing_block_width,
+            self.viewport_width,
+            self.viewport_height,
+        );
+
+        if let Some(cached) = node.spacing_resolution.get() {
+            if cached.key == key {
+                return cached;
+            }
+        }
+
+        let spacing = &node.style.spacing;
+        let percentage_base = ctx.containing_block_width;
         let vw = self.viewport_width;
         let vh = self.viewport_height;
+        let resolve_len = |length: &Length| -> f32 {
+            length.resolve_with(percentage_base, vw, vh).unwrap_or(0.0)
+        };
 
-        Edge {
-            left: spacing
-                .padding_left
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-            top: spacing
-                .padding_top
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-            right: spacing
-                .padding_right
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-            bottom: spacing
-                .padding_bottom
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-        }
+        let resolution = SpacingResolution {
+            key,
+            padding: Edge {
+                left: resolve_len(&spacing.padding_left),
+                top: resolve_len(&spacing.padding_top),
+                right: resolve_len(&spacing.padding_right),
+                bottom: resolve_len(&spacing.padding_bottom),
+            },
+            border: Edge {
+                left: resolve_len(&spacing.border_left),
+                top: resolve_len(&spacing.border_top),
+                right: resolve_len(&spacing.border_right),
+                bottom: resolve_len(&spacing.border_bottom),
+            },
+            margin: EdgeOption {
+                left: spacing.margin_left.resolve_with(percentage_base, vw, vh),
+                top: spacing.margin_top.resolve_with(percentage_base, vw, vh),
+                right: spacing.margin_right.resolve_with(percentage_base, vw, vh),
+                bottom: spacing.margin_bottom.resolve_with(percentage_base, vw, vh),
+            },
+        };
+
+        node.spacing_resolution.set(Some(resolution));
+
+        resolution
     }
 
     #[inline]
-    fn resolve_border(&self, spacing: &Spacing, ctx: &InternalLayoutContext) -> Edge {
-        let containing_width = ctx.containing_block_width;
-        let vw = self.viewport_width;
-        let vh = self.viewport_height;
-
-        Edge {
-            left: spacing
-                .border_left
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-            top: spacing
-                .border_top
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-            right: spacing
-                .border_right
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-            bottom: spacing
-                .border_bottom
-                .resolve_with(containing_width, vw, vh)
-                .unwrap_or(0.0),
-        }
+    fn resolve_padding(&self, node: &LayoutNode, ctx: &InternalLayoutContext) -> Edge {
+        self.resolve_spacing(node, ctx).padding
     }
 
     #[inline]
-    fn resolve_margin(&self, spacing: &Spacing, ctx: &InternalLayoutContext) -> EdgeOption {
-        let vw = self.viewport_width;
-        let vh = self.viewport_height;
+    fn resolve_border(&self, node: &LayoutNode, ctx: &InternalLayoutContext) -> Edge {
+        self.resolve_spacing(node, ctx).border
+    }
 
-        EdgeOption {
-            left: spacing
-                .margin_left
-                .resolve_with(ctx.containing_block_width, vw, vh),
-            top: spacing
-                .margin_top
-                .resolve_with(ctx.containing_block_width, vw, vh),
-            right: spacing
-                .margin_right
-                .resolve_with(ctx.containing_block_width, vw, vh),
-            bottom: spacing
-                .margin_bottom
-                .resolve_with(ctx.containing_block_width, vw, vh),
-        }
+    #[inline]
+    fn resolve_margin(&self, node: &LayoutNode, ctx: &InternalLayoutContext) -> EdgeOption {
+        self.resolve_spacing(node, ctx).margin
     }
 
     /// Resolves the used content size of an out-of-flow box whose `auto`
@@ -4948,8 +5278,56 @@ impl LayoutEngine {
 ///
 /// The original tree shape is recorded in each node's `flatten_restore` buffer
 /// so it can be restored afterwards via [`restore_flattened_children`].
-fn flatten_display_contents(node: &mut LayoutNode) {
+#[derive(Clone, Copy, Default)]
+struct TreeFlags {
+    needs_positioning: bool,
+    has_contents: bool,
+    has_floats: bool,
+}
+
+impl TreeFlags {
+    #[inline]
+    fn merge(&mut self, other: Self) {
+        self.needs_positioning |= other.needs_positioning;
+        self.has_contents |= other.has_contents;
+        self.has_floats |= other.has_floats;
+    }
+}
+
+fn flatten_display_contents(node: &mut LayoutNode) -> TreeFlags {
     use crate::RestoreEntry;
+
+    let mut flags = TreeFlags {
+        needs_positioning: node.style.position.kind != Position::Static,
+        has_contents: false,
+        has_floats: node.style.float != crate::Float::None,
+    };
+    let mut has_contents_child = false;
+    for child in &mut node.children {
+        match child {
+            LayoutChild::Node(child) => {
+                if child.children.is_empty() {
+                    flags.needs_positioning |= child.style.position.kind != Position::Static;
+                    flags.has_floats |= child.style.float != crate::Float::None;
+                } else {
+                    flags.merge(flatten_display_contents(child));
+                }
+                has_contents_child |= child.style.display == Display::Contents;
+            }
+            LayoutChild::Custom(child) => {
+                has_contents_child |= child.style().display == Display::Contents;
+            }
+            LayoutChild::Fragment(_) => {}
+        }
+    }
+
+    if !has_contents_child {
+        // No display: contents anywhere in this subtree: keep the children as-is
+        // and clear any stale restore entries from a previous layout pass.
+        node.flatten_restore.clear();
+        return flags;
+    }
+    flags.has_contents = true;
 
     let mut new_children = Vec::with_capacity(node.children.len());
     let mut restore = Vec::with_capacity(node.children.len());
@@ -4957,7 +5335,6 @@ fn flatten_display_contents(node: &mut LayoutNode) {
     for child in std::mem::take(&mut node.children) {
         match child {
             LayoutChild::Node(mut child) => {
-                flatten_display_contents(&mut child);
                 if child.style.display == Display::Contents {
                     child.layout_box = LayoutBox::None;
                     let child_count = child.children.len();
@@ -4971,8 +5348,6 @@ fn flatten_display_contents(node: &mut LayoutNode) {
                     restore.push(RestoreEntry::Direct);
                 }
             }
-            // A `display: contents` custom object generates no box and has no
-            // children to contribute, so it adds nothing to layout.
             LayoutChild::Custom(c) if c.style().display == Display::Contents => {
                 restore.push(RestoreEntry::CustomContents { shell: c });
             }
@@ -4985,6 +5360,7 @@ fn flatten_display_contents(node: &mut LayoutNode) {
 
     node.children = new_children;
     node.flatten_restore = restore;
+    flags
 }
 
 /// Restores the tree shape after a layout pass temporarily flattened
@@ -4993,38 +5369,39 @@ fn restore_flattened_children(node: &mut LayoutNode) {
     use crate::RestoreEntry;
 
     let map = std::mem::take(&mut node.flatten_restore);
-    if map.is_empty() && node.children.is_empty() {
-        return;
-    }
 
-    let flat = std::mem::take(&mut node.children);
-    let mut flat_iter = flat.into_iter();
-    let mut new_children = Vec::with_capacity(map.len());
+    if !map.is_empty() {
+        let flat = std::mem::take(&mut node.children);
+        let mut flat_iter = flat.into_iter();
+        let mut new_children = Vec::with_capacity(map.len());
 
-    for entry in map {
-        match entry {
-            RestoreEntry::Direct => {
-                new_children.push(flat_iter.next().expect("missing direct layout child"));
-            }
-            RestoreEntry::Contents {
-                mut shell,
-                child_count,
-            } => {
-                for _ in 0..child_count {
-                    shell
-                        .children
-                        .push(flat_iter.next().expect("missing contents grandchild"));
+        for entry in map {
+            match entry {
+                RestoreEntry::Direct => {
+                    new_children.push(flat_iter.next().expect("missing direct layout child"));
                 }
-                new_children.push(LayoutChild::Node(shell));
-            }
-            RestoreEntry::CustomContents { shell } => {
-                new_children.push(LayoutChild::Custom(shell));
+                RestoreEntry::Contents {
+                    mut shell,
+                    child_count,
+                } => {
+                    for _ in 0..child_count {
+                        shell
+                            .children
+                            .push(flat_iter.next().expect("missing contents grandchild"));
+                    }
+                    new_children.push(LayoutChild::Node(shell));
+                }
+                RestoreEntry::CustomContents { shell } => {
+                    new_children.push(LayoutChild::Custom(shell));
+                }
             }
         }
+
+        node.children = new_children;
     }
 
-    node.children = new_children;
-
+    // This node may have no flattened children of its own while deeper nodes
+    // do, so the walk continues even when the restore list was empty.
     for child in &mut node.children {
         if let LayoutChild::Node(child) = child {
             restore_flattened_children(child);
@@ -5043,25 +5420,26 @@ fn flex_state_outer_main_size(state: &FlexItemState) -> f32 {
         + state.main_margin.1
 }
 
-fn collect_flex_line_ranges(
+fn collect_flex_line_ranges_into(
     outer_main_sizes: &[f32],
     gap: f32,
     available_main: Option<f32>,
     flex_wrap: FlexWrap,
-) -> Vec<std::ops::Range<usize>> {
+    lines: &mut Vec<std::ops::Range<usize>>,
+) {
+    lines.clear();
     if outer_main_sizes.is_empty() {
-        return Vec::new();
+        return;
     }
     let Some(available_main) = available_main else {
-        #[allow(clippy::single_range_in_vec_init)]
-        return vec![0..outer_main_sizes.len()];
+        lines.push(0..outer_main_sizes.len());
+        return;
     };
     if flex_wrap == FlexWrap::NoWrap {
-        #[allow(clippy::single_range_in_vec_init)]
-        return vec![0..outer_main_sizes.len()];
+        lines.push(0..outer_main_sizes.len());
+        return;
     }
 
-    let mut lines = Vec::new();
     let mut start = 0;
     let mut used = 0.0;
     for (index, size) in outer_main_sizes.iter().copied().enumerate() {
@@ -5079,26 +5457,28 @@ fn collect_flex_line_ranges(
         }
     }
     lines.push(start..outer_main_sizes.len());
-    lines
 }
 
-fn collect_flex_line_ranges_from_states(
+fn collect_flex_line_ranges_from_states_into(
     states: &[FlexItemState],
     gap: f32,
     available_main: Option<f32>,
     flex_wrap: FlexWrap,
-) -> Vec<std::ops::Range<usize>> {
+    lines: &mut Vec<std::ops::Range<usize>>,
+) {
+    lines.clear();
     if states.is_empty() {
-        return Vec::new();
+        return;
     }
     let Some(available_main) = available_main else {
-        return vec![0..states.len()];
+        lines.push(0..states.len());
+        return;
     };
     if flex_wrap == FlexWrap::NoWrap {
-        return vec![0..states.len()];
+        lines.push(0..states.len());
+        return;
     }
 
-    let mut lines = Vec::new();
     let mut start = 0;
     let mut used = 0.0;
     for (index, state) in states.iter().enumerate() {
@@ -5117,7 +5497,6 @@ fn collect_flex_line_ranges_from_states(
         }
     }
     lines.push(start..states.len());
-    lines
 }
 
 fn flex_remaining(cbm: Option<f32>, states: &[FlexItemState], gap: f32, item_len: usize) -> f32 {
@@ -5598,6 +5977,7 @@ fn flex_padding_border(state: &FlexItemState) -> f32 {
     state.main_padding.0 + state.main_padding.1 + state.main_border.0 + state.main_border.1
 }
 
+#[inline]
 fn resolve_min_max(
     size_style: &crate::SizeStyle,
     containing_size: Option<f32>,
@@ -5625,6 +6005,7 @@ fn resolve_min_max(
 /// * `size` - The border or content box size to resolve
 /// * `padding_edge` - (padding start, padding end)
 /// * `border_edge` - (border start, border end)
+#[inline]
 fn resolve_content_size_with_box_sizing(
     box_sizing: &BoxSizing,
     size: f32,
@@ -5679,6 +6060,7 @@ fn flush_intrinsic_line(
 }
 
 /// Clamps a value between optional minimum and maximum bounds.
+#[inline]
 fn clamp(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     let v = min.map_or(value, |m| value.max(m));
     max.map_or(v, |m| v.min(m))
@@ -5799,7 +6181,7 @@ fn flow_fragment_range(
         line_height,
         0.0,
         outbox_width,
-        &FloatSpaceState::fresh(outbox_width),
+        &FloatSpaceState::empty(outbox_width),
     );
 
     let width = line_spans

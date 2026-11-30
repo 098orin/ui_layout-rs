@@ -18,6 +18,39 @@ and this project loosely follows Semantic Versioning.
   the key only covered the containing block and the viewport, so changing a
   node's style, mutating any descendant, or re-laying the same tree with a
   different assigned size could silently reuse a stale box.
+* `display: contents` restore no longer drops children: the early-out in
+  `restore_flattened_children` only fired when both the restore list and the
+  children were empty, so a pass over a tree without `display: contents`
+  replaced every node's children with an empty vector. Layout results were
+  still computed, but the tree lost its structure after the pass.
+
+### Performance
+
+* Padding, border and margin are resolved once per node per pass and reused
+  from a per-node memo instead of being recomputed on every query (base size,
+  flex item setup, flow placement, intrinsic widths all ask for the same
+  spacing). The memo is keyed by the node's subtree digest plus the containing
+  block width and viewport, so a style change or a different context still
+  recomputes. PanGUI benchmarks improved by 9–20% (`fit_nesting` 130ms → 106ms,
+  `wide_no_wrap_simple_many` 115ms → 104ms, `wide_wrapping` 11.6ms → 10.1ms).
+* Flex positioning of no-wrap containers now reuses the sizing pass's line
+  plan (resolved item margins and the line's main total) instead of
+  re-resolving margins, re-measuring custom objects and rescanning every
+  item again. The plan is recorded only for `flex-wrap: nowrap`, the path
+  where it measured as a win; wrapped containers and intrinsic-only passes
+  keep the direct computation.
+* Flex items with `align-items: stretch` are measured at the cross size the
+  parent will assign them, instead of measuring the subtree again with an
+  indefinite cross size.
+
+* First-layout speed: lightweight layout key (FNV-style mix of containing
+  block + viewport f32 bits), two-slot per-node cache (intrinsic/final
+  separated), flex/grid scratch buffer reuse via RefCell +
+  std::mem::take, slice-based line resolution in layout_flex_children
+  (no per-line Vec clones), border/padding threaded through
+  layout_by_inner_display so layout_flow no longer re-resolves spacing,
+  #[inline] on hot Axis accessors / flex_state_outer_main_size /
+  create_box_model, and cache write skip for leaf nodes.
 
 ## [0.13.4]
 

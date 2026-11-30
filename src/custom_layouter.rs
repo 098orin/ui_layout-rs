@@ -31,21 +31,11 @@ use std::rc::Rc;
 /// The handle is cheap to clone; it borrows the floats of the current
 /// formatting context behind an `Rc`, and the queried registry is only as
 /// current as the layout pass that constructed the handle.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FloatAvoider {
-    pub(crate) floats: Rc<RefCell<Vec<crate::engine::FloatBox>>>,
+    pub(crate) floats: Option<Rc<RefCell<Vec<crate::engine::FloatBox>>>>,
     pub(crate) origin: (f32, f32),
     pub(crate) line_width: f32,
-}
-
-impl Default for FloatAvoider {
-    fn default() -> Self {
-        Self {
-            floats: Rc::new(RefCell::new(Vec::new())),
-            origin: (0.0, 0.0),
-            line_width: 0.0,
-        }
-    }
 }
 
 impl FloatAvoider {
@@ -66,7 +56,7 @@ impl FloatAvoider {
             .map(|(side, x, y, w, h)| crate::engine::FloatBox { side, x, y, w, h })
             .collect();
         Self {
-            floats: Rc::new(RefCell::new(floats)),
+            floats: Some(Rc::new(RefCell::new(floats))),
             origin: (0.0, 0.0),
             line_width,
         }
@@ -78,7 +68,12 @@ impl FloatAvoider {
     /// clamped to `>= 0` and `end` is capped by the containing block width the
     /// layout pass ran with.
     pub fn avail_at(&self, y: f32) -> (f32, f32) {
-        crate::engine::floats_avail_at(&self.floats.borrow(), self.origin, y, self.line_width)
+        match &self.floats {
+            Some(floats) => {
+                crate::engine::floats_avail_at(&floats.borrow(), self.origin, y, self.line_width)
+            }
+            None => (0.0, self.line_width),
+        }
     }
 }
 

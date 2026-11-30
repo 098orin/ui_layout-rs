@@ -1,4 +1,6 @@
-use crate::{CustomChild, LayoutBox, LayoutChild, LayoutItem, LineContext, Style};
+use crate::{
+    CustomChild, Edge, EdgeOption, LayoutBox, LayoutChild, LayoutItem, LineContext, Style,
+};
 
 /// Per-pass layout cache.
 ///
@@ -29,6 +31,51 @@ pub(crate) enum RestoreEntry {
     },
 }
 
+/// Key identifying the inputs a node's spacing was resolved against.
+///
+/// Resolving spacing depends on the node's own style (covered by
+/// `subtree_hash`, which is refreshed before every pass), on the containing
+/// block width used for percentages, and on the viewport used for `vw`/`vh`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SpacingKey {
+    subtree_hash: u64,
+    containing_width: Option<u32>,
+    viewport_width: u32,
+    viewport_height: u32,
+}
+
+impl SpacingKey {
+    #[inline]
+    pub(crate) fn new(
+        subtree_hash: u64,
+        containing_width: Option<f32>,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Self {
+        Self {
+            subtree_hash,
+            containing_width: containing_width.map(f32::to_bits),
+            viewport_width: viewport_width.to_bits(),
+            viewport_height: viewport_height.to_bits(),
+        }
+    }
+}
+
+/// Memoized resolution of a node's padding, border and margins.
+///
+/// Resolving spacing walks twelve `Length` values per call, and the engine asks
+/// for the same node's spacing several times per pass (base size, flex item
+/// setup, flow placement, intrinsic widths). The result only depends on the
+/// node's own style and the surrounding context captured in [`SpacingKey`], so
+/// it is cached on the node instead of recomputed per query.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SpacingResolution {
+    pub(crate) key: SpacingKey,
+    pub(crate) padding: Edge,
+    pub(crate) border: Edge,
+    pub(crate) margin: EdgeOption,
+}
+
 /// A node in the layout tree.
 #[derive(Debug)]
 pub struct LayoutNode {
@@ -53,6 +100,10 @@ pub struct LayoutNode {
     /// start of every layout pass. A cached box is only reused when the digest
     /// still matches, so style or subtree changes cannot hit stale entries.
     pub(crate) subtree_hash: u64,
+
+    /// Per-node memo for [`SpacingResolution`]. Invalidated through
+    /// [`SpacingKey`], which carries the style digest.
+    pub(crate) spacing_resolution: std::cell::Cell<Option<SpacingResolution>>,
 }
 
 impl LayoutNode {
@@ -65,6 +116,7 @@ impl LayoutNode {
             items_buf: Vec::new(),
             flatten_restore: Vec::new(),
             subtree_hash: 0,
+            spacing_resolution: std::cell::Cell::new(None),
         }
     }
 
@@ -84,6 +136,7 @@ impl LayoutNode {
             items_buf: Vec::new(),
             flatten_restore: Vec::new(),
             subtree_hash: 0,
+            spacing_resolution: std::cell::Cell::new(None),
         }
     }
 }

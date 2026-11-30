@@ -482,7 +482,24 @@ impl Length {
     /// Resolves a length value to pixels.
     ///
     /// Unresolvable values will be [`Option::None`].
+    #[inline(always)]
     pub fn resolve_with(
+        &self,
+        percentage_base: Option<f32>,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Option<f32> {
+        match self {
+            Length::Px(v) => Some(*v),
+            Length::Percent(p) => percentage_base.map(|cb| cb * *p / 100.0),
+            Length::Vw(v) => Some(viewport_width * *v / 100.0),
+            Length::Vh(v) => Some(viewport_height * *v / 100.0),
+            _ => self.resolve_complex(percentage_base, viewport_width, viewport_height),
+        }
+    }
+
+    #[cold]
+    fn resolve_complex(
         &self,
         percentage_base: Option<f32>,
         viewport_width: f32,
@@ -607,6 +624,7 @@ impl LengthOrAuto {
     /// Resolves a length value to pixels.
     ///
     /// Unresolvable values will be [`Option::None`].
+    #[inline(always)]
     pub fn resolve_with(
         &self,
         percentage_base: Option<f32>,
