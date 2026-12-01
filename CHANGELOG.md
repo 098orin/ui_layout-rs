@@ -9,6 +9,43 @@ and this project loosely follows Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+* `aspect-ratio`: `Style::aspect_ratio` (an `Option<AspectRatio>`, where the
+  ratio is `width / height`) derives the axis a box leaves `auto`. The
+  ratio-determining axis is the one with a definite size: a flex or grid item
+  whose parent assigns its main (or grid inline) size takes its cross (or
+  block) size from the ratio, while a size assigned on both axes wins over the
+  ratio — a definite cross size from `align-self: stretch` is not re-derived,
+  and neither is a fixed grid row. A block-level box with both sizes `auto`
+  stretches to its containing block first and then takes its height from the
+  ratio, and a grid item with an `auto` height contributes that derived height
+  to its row's base size. The derived axis is clamped by its own min/max
+  constraint without feeding back into the other axis, and invalid ratios
+  (zero, negative, infinite, NaN) are ignored like `auto`. Sizes are derived in
+  content-box space, matching `resolve_custom_box_size`. The block, flex and
+  grid combinations in `tests/aspect_ratio.rs` follow Chromium's results.
+* Style mutation API: `LayoutNode::style()` returns the style, and
+  `LayoutNode::style_mut()` returns a `StyleMut` guard that dereferences to the
+  `Style`. Nothing has to be committed or notified afterwards — dropping the
+  guard invalidates the node's cached style digest, so the next layout pass
+  sees the change.
+* `align-content`: now applies to block containers (block-level and inline-level
+  flow roots / inline-block) per CSS Box Alignment 3. The content is treated as
+  a single alignment subject (`lines=1`); `Stretch` behaves as `Start`, so the
+  default value is a no-op for normal auto-height blocks. Only positive free
+  space shifts in-flow, non-floated children; out-of-flow and floated boxes keep
+  their own placement. Flex and grid behavior is unchanged.
+
+### Changed
+
+* **Breaking:** `LayoutNode.style` is now crate-private. Read it through
+  `node.style()` and change it through `node.style_mut()`
+  (e.g. `node.style_mut().size.width = …`). This is what makes a style change
+  observable to the engine without the caller tracking any revision or dirty
+  flag: mutating through the guard is the only way to change a style, and the
+  guard invalidates the caches on drop.
+
 ### Fixed
 
 * Layout cache correctness: a cached box is now keyed by the size the parent
@@ -18,6 +55,9 @@ and this project loosely follows Semantic Versioning.
   the key only covered the containing block and the viewport, so changing a
   node's style, mutating any descendant, or re-laying the same tree with a
   different assigned size could silently reuse a stale box.
+* The layout cache key is no longer truncated: it was cut to `u32` on the way
+  into the cache entry, so a collision could reuse a box laid out in another
+  context.
 * `display: contents` restore no longer drops children: the early-out in
   `restore_flattened_children` only fired when both the restore list and the
   children were empty, so a pass over a tree without `display: contents`
@@ -26,12 +66,42 @@ and this project loosely follows Semantic Versioning.
 
 ### Performance
 
+* The whole-tree passes after sizing are skipped when they have nothing to do.
+  The digest walk (which already visits every node) now also collects whether
+  any node is positioned, whether floats are involved and whether
+  `display: contents` has to be flattened, so those flags no longer need a
+  traversal of their own. Positioning and the `display: contents` restore only
+  run on a tree that needs them, and a tree without `display: contents` is no
+  longer flattened and put back together at all. A 100,000-leaf tree laid out
+  repeatedly dropped from 16.4ms to 4.6ms (median of 4 interleaved runs of the
+  same harness on the same machine). The PanGUI templates, which lay out a
+  fresh tree per iteration and so never hit the cache, improved by 5–23%
+  (`fit_nesting` 84.4ms → 69.3ms, `flex_expand_weights` 13.4ms → 10.3ms,
+  `wide_no_wrap_simple_many` 75.6ms → 67.5ms; median of two "before" runs and
+  one "after" run).
+* A node's style digest is remembered across passes and only recomputed when
+  the style was changed through `style_mut()`; the per-pass digest refresh now
+  folds in one cached `u64` per untouched node instead of re-hashing its whole
+  `Style`. A 100,000-leaf tree laid out repeatedly without style changes
+  dropped from ~19.7ms to ~12.2ms (−38%, same harness on both builds).
+  First-pass layout is unchanged by design (every node is dirty once), and the
+  PanGUI suite — which lays out a fresh tree per iteration — measures the same
+  within run-to-run noise (e.g. `fit_nesting` 74.0ms before / 74.2ms after).
+* The style digest folds only the properties that can change layout, and skips
+  any left at its default (empty grid template, automatic placement, no ratio,
+  zero padding). That halves the words hashed per node — 8.7M → 3.9M for one
+  pass over `fit_nesting`. The property list is destructured without `..`, so
+  adding a `Style` field fails to compile there instead of silently dropping
+  out of the digest. PanGUI templates (fresh tree per iteration, so every node
+  is hashed once) improved by 4–9% (`wide_no_wrap_simple_many` 208.2ms →
+  194.7ms, `pixels_with_min_expand_constraint` 74.3ms → 69.6ms, `fit_nesting`
+  241.2ms → 221.1ms; one run per build, the same pair of builds interleaved).
 * Padding, border and margin are resolved once per node per pass and reused
   from a per-node memo instead of being recomputed on every query (base size,
   flex item setup, flow placement, intrinsic widths all ask for the same
-  spacing). The memo is keyed by the node's subtree digest plus the containing
-  block width and viewport, so a style change or a different context still
-  recomputes. PanGUI benchmarks improved by 9–20% (`fit_nesting` 130ms → 106ms,
+  spacing). The memo is keyed by the node's own style digest plus the
+  containing block width and viewport, so a style change or a different context
+  still recomputes while a change elsewhere in the subtree does not discard it. PanGUI benchmarks improved by 9–20% (`fit_nesting` 130ms → 106ms,
   `wide_no_wrap_simple_many` 115ms → 104ms, `wide_wrapping` 11.6ms → 10.1ms).
 * Flex positioning of no-wrap containers now reuses the sizing pass's line
   plan (resolved item margins and the line's main total) instead of
