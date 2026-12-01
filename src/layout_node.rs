@@ -10,7 +10,7 @@ use crate::{
 /// slot, which would otherwise cause stale-entry collisions and incorrect
 /// results (e.g. flex_grow expansion not applied because intrinsic result was
 /// reused).
-type LayoutCache = [Option<(u32, (LayoutBox, LineContext))>; 2];
+type LayoutCache = [Option<(u64, (LayoutBox, LineContext))>; 2];
 
 /// A restore entry describing how to put a `display: contents` node's children
 /// back after the layout tree has been temporarily flattened.
