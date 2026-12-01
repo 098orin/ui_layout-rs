@@ -79,7 +79,14 @@ pub(crate) struct SpacingResolution {
 /// A node in the layout tree.
 #[derive(Debug)]
 pub struct LayoutNode {
-    pub style: Style,
+    /// The node's computed style.
+    ///
+    /// Read it through [`LayoutNode::style`] and change it through
+    /// [`LayoutNode::style_mut`]. Keeping the field private is what lets the
+    /// engine notice a change: the mutation API invalidates the cached style
+    /// digest on drop, so a later layout pass recomputes exactly the nodes
+    /// whose style was touched.
+    pub(crate) style: Style,
 
     pub children: Vec<LayoutChild>,
 
@@ -104,6 +111,57 @@ pub struct LayoutNode {
     /// Per-node memo for [`SpacingResolution`]. Invalidated through
     /// [`SpacingKey`], which carries the style digest.
     pub(crate) spacing_resolution: std::cell::Cell<Option<SpacingResolution>>,
+
+    /// Digest of this node's style alone, remembered across layout passes.
+    ///
+    /// `None` means stale: the style was changed through
+    /// [`LayoutNode::style_mut`] since the digest was taken. A clean node skips
+    /// re-hashing its whole `Style` during the per-pass digest refresh, which
+    /// is most of the work when nothing was touched between passes.
+    pub(crate) style_hash: Option<u64>,
+}
+
+/// Mutable access to a node's [`Style`], returned by
+/// [`LayoutNode::style_mut`].
+///
+/// Dereferences to [`Style`], so properties are assigned as usual. Nothing has
+/// to be committed or notified afterwards: dropping the guard invalidates the
+/// node's cached style digest, and the next layout pass picks the new style up.
+/// A guard that was only read (or dropped untouched) leaves the cache intact.
+///
+/// ```rust
+/// # use ui_layout::*;
+/// let mut node = LayoutNode::new(Style::default());
+/// node.style_mut().display = Display::parse("flex").unwrap();
+/// assert_eq!(node.style().display, Display::parse("flex").unwrap());
+/// ```
+#[derive(Debug)]
+pub struct StyleMut<'a> {
+    node: &'a mut LayoutNode,
+    touched: bool,
+}
+
+impl std::ops::Deref for StyleMut<'_> {
+    type Target = Style;
+
+    fn deref(&self) -> &Style {
+        &self.node.style
+    }
+}
+
+impl std::ops::DerefMut for StyleMut<'_> {
+    fn deref_mut(&mut self) -> &mut Style {
+        self.touched = true;
+        &mut self.node.style
+    }
+}
+
+impl Drop for StyleMut<'_> {
+    fn drop(&mut self) {
+        if self.touched {
+            self.node.mark_style_dirty();
+        }
+    }
 }
 
 impl LayoutNode {
@@ -117,6 +175,7 @@ impl LayoutNode {
             flatten_restore: Vec::new(),
             subtree_hash: 0,
             spacing_resolution: std::cell::Cell::new(None),
+            style_hash: None,
         }
     }
 
@@ -137,6 +196,42 @@ impl LayoutNode {
             flatten_restore: Vec::new(),
             subtree_hash: 0,
             spacing_resolution: std::cell::Cell::new(None),
+            style_hash: None,
         }
+    }
+
+    /// Returns the node's style.
+    pub fn style(&self) -> &Style {
+        &self.style
+    }
+
+    /// Returns the node's style for mutation.
+    ///
+    /// See [`StyleMut`]: the returned guard invalidates the node's cached
+    /// style digest on drop, so the next layout pass sees the change. No
+    /// explicit notification is needed.
+    pub fn style_mut(&mut self) -> StyleMut<'_> {
+        StyleMut {
+            node: self,
+            touched: false,
+        }
+    }
+
+    /// Returns the digest of the node's own style, re-hashing it only when it
+    /// changed since the last call.
+    pub(crate) fn cached_style_hash(&mut self) -> u64 {
+        match self.style_hash {
+            Some(hash) => hash,
+            None => {
+                let hash = crate::cache::style_digest(&self.style);
+                self.style_hash = Some(hash);
+                hash
+            }
+        }
+    }
+
+    /// Marks the cached style digest as stale.
+    pub(crate) fn mark_style_dirty(&mut self) {
+        self.style_hash = None;
     }
 }

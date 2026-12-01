@@ -64,7 +64,7 @@ fn make_branch(depth: usize, max_depth: usize) -> LayoutNode {
         inner: InnerDisplay::Flex,
     });
 
-    flex.style.flex_direction = FlexDirection::Column;
+    flex.style_mut().flex_direction = FlexDirection::Column;
 
     // 子は少ない（1〜2）
     flex.children

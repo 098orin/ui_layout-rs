@@ -2451,6 +2451,9 @@ impl LayoutEngine {
                 inner: InnerDisplay::FlowRoot,
             };
         }
+        // The engine rewrote this float's style after the pass-start digest
+        // refresh, so the cached digest is out of date.
+        child_node.mark_style_dirty();
 
         let child_margin = self.resolve_margin(child_node, ctx);
         let ml = child_margin.left.unwrap_or_default();

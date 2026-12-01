@@ -82,6 +82,19 @@ impl std::hash::Hasher for LaneHasher {
     }
 }
 
+/// Digest of a single [`crate::Style`].
+///
+/// Nodes remember this digest, so a style that was not touched between two
+/// layout passes is hashed once instead of on every pass.
+#[inline]
+pub(crate) fn style_digest(style: &crate::Style) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = LaneHasher::default();
+    style.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Refreshes [`crate::LayoutNode::subtree_hash`] for a node and its subtree,
 /// returning the node's digest.
 ///
@@ -93,7 +106,9 @@ pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> u64 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = LaneHasher::default();
-    node.style.hash(&mut hasher);
+    // Only re-hashes the whole `Style` when the style was touched; otherwise
+    // the cached digest is folded in as a single word.
+    node.cached_style_hash().hash(&mut hasher);
     node.children.len().hash(&mut hasher);
 
     for child in &mut node.children {

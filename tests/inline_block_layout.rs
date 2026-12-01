@@ -740,7 +740,7 @@ fn atomic_inline_shorter_than_strut_gets_strut_height() {
     // line box: the block container's strut is included even though the atomic
     // inline carries no line spans.
     let mut root = fixed_width_root(200.0, vec![atomic_inline(16.0, 10.0, 0.0, 0.0)]);
-    root.style.line_height = Length::Px(40.0);
+    root.style_mut().line_height = Length::Px(40.0);
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
     assert_eq!(block_box(&root).content_box.height, 40.0);
@@ -750,7 +750,7 @@ fn atomic_inline_shorter_than_strut_gets_strut_height() {
 fn atomic_inline_taller_than_strut_gets_own_height() {
     // When the atomic inline is taller than the strut, its own height wins.
     let mut root = fixed_width_root(200.0, vec![atomic_inline(16.0, 60.0, 0.0, 0.0)]);
-    root.style.line_height = Length::Px(40.0);
+    root.style_mut().line_height = Length::Px(40.0);
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
     assert_eq!(block_box(&root).content_box.height, 60.0);

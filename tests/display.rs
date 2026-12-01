@@ -40,12 +40,12 @@ fn display_default_node() {
 #[test]
 fn display_node_with_style_properties() {
     let mut node = LayoutNode::new(Style::default());
-    node.style.display = Display::parse("flex").unwrap();
+    node.style_mut().display = Display::parse("flex").unwrap();
     assert_eq!(format!("{}", node), "LayoutNode [display: flex]\n");
 
     let mut node2 = LayoutNode::new(Style::default());
-    node2.style.size.width = LengthOrAuto::Length(Length::Px(100.0));
-    node2.style.size.height = LengthOrAuto::Length(Length::Px(200.0));
+    node2.style_mut().size.width = LengthOrAuto::Length(Length::Px(100.0));
+    node2.style_mut().size.height = LengthOrAuto::Length(Length::Px(200.0));
     assert_eq!(
         format!("{}", node2),
         "LayoutNode [width: 100px, height: 200px]\n"
@@ -130,9 +130,9 @@ fn display_length_and_enum_variants() {
 #[test]
 fn display_node_with_position_properties() {
     let mut node = LayoutNode::new(Style::default());
-    node.style.position.kind = Position::Fixed;
-    node.style.position.top = LengthOrAuto::Length(Length::Px(10.0));
-    node.style.position.right = LengthOrAuto::Length(Length::Px(20.0));
+    node.style_mut().position.kind = Position::Fixed;
+    node.style_mut().position.top = LengthOrAuto::Length(Length::Px(10.0));
+    node.style_mut().position.right = LengthOrAuto::Length(Length::Px(20.0));
     assert_eq!(
         format!("{}", node),
         "LayoutNode [position: fixed, top: 10px, right: 20px]\n"
@@ -172,8 +172,8 @@ fn display_placement() {
 #[test]
 fn display_alternate_with_style_and_box() {
     let mut node = LayoutNode::new(Style::default());
-    node.style.display = Display::parse("flex").unwrap();
-    node.style.flex_direction = FlexDirection::Row;
+    node.style_mut().display = Display::parse("flex").unwrap();
+    node.style_mut().flex_direction = FlexDirection::Row;
     node.layout_box = LayoutBox::BlockBox(BoxModel {
         sticky_edges: None,
         border_box: Rect {
@@ -570,10 +570,10 @@ fn layout_child_node_mut_modifies_child() {
     assert!(child.fragment().is_none());
 
     if let Some(n) = child.node_mut() {
-        n.style.size.width = LengthOrAuto::Length(Length::Px(100.0));
+        n.style_mut().size.width = LengthOrAuto::Length(Length::Px(100.0));
     }
     assert_eq!(
-        child.node().unwrap().style.size.width,
+        child.node().unwrap().style().size.width,
         LengthOrAuto::Length(Length::Px(100.0))
     );
 }

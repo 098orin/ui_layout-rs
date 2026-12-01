@@ -32,7 +32,7 @@ fn a_style_change_is_not_hidden_by_the_cache() {
     LayoutEngine::layout(&mut root, 800.0, 600.0);
     assert_eq!(root.layout_box.height_box(), 20.0);
 
-    child_mut(&mut root, 0).style.size.height = px(60.0);
+    child_mut(&mut root, 0).style_mut().size.height = px(60.0);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
     assert_eq!(root.layout_box.height_box(), 60.0);
@@ -59,7 +59,7 @@ fn an_assigned_size_change_invalidates_the_cache() {
     assert_eq!(child_mut(&mut root, 0).layout_box.height_box(), 100.0);
 
     // The same child is now laid out against a smaller assigned cross size.
-    root.style.size.height = px(40.0);
+    root.style_mut().size.height = px(40.0);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
     assert_eq!(child_mut(&mut root, 0).layout_box.height_box(), 40.0);

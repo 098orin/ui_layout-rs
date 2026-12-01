@@ -89,7 +89,7 @@ fn clear_moves_block_below_left_float() {
 #[test]
 fn clear_on_float_drops_it_below_previous_float() {
     let mut second = floated(200.0, 40.0, Float::Left);
-    second.style.clear = Clear::Left;
+    second.style_mut().clear = Clear::Left;
     let mut root = root_with(400.0, vec![floated(100.0, 50.0, Float::Left), second]);
 
     LayoutEngine::layout(&mut root, 400.0, 600.0);
@@ -110,7 +110,7 @@ fn float_contributes_to_parent_content_height() {
 #[test]
 fn float_margins_offset_the_border_box() {
     let mut float = floated(80.0, 40.0, Float::Left);
-    float.style.spacing = Spacing {
+    float.style_mut().spacing = Spacing {
         margin_left: Length::Px(10.0).into(),
         margin_top: Length::Px(5.0).into(),
         margin_right: Length::Px(6.0).into(),
