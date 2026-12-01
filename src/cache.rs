@@ -263,7 +263,7 @@ pub(crate) fn style_digest(style: &crate::Style) -> u64 {
 /// Collected by [`refresh_subtree_hash`], whose walk already visits every
 /// node, so the passes do not need a traversal of their own just to find out
 /// whether they have anything to do.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TreeFlags {
     /// Some node is offset from static flow, so positioning can move it.
     pub needs_positioning: bool,
@@ -289,6 +289,13 @@ impl TreeFlags {
 /// descendant's digest, so a cached box can only be reused while nothing it
 /// depends on has changed. Custom objects' internal state is opaque; only
 /// their style participates.
+///
+/// A node whose [`dirty`] flag is `false` was not modified since the last
+/// pass: its cached `subtree_hash` and [`cached_tree_flags`] are reused
+/// without re-walking its subtree. This is the main win for repeated layouts
+/// of an unchanged tree (e.g. the 2nd layout in a benchmark). Clean children
+/// are still visited to propagate their cached flags and hashes up to the
+/// parent, so whole-tree decisions (`has_contents`, `has_floats`) stay correct.
 pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> TreeFlags {
     use std::hash::{Hash, Hasher};
 
@@ -308,7 +315,14 @@ pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> TreeFlags {
         match child {
             crate::LayoutChild::Node(child_node) => {
                 0u8.hash(&mut hasher);
-                flags.merge(refresh_subtree_hash(child_node));
+                if child_node.dirty {
+                    // Child was modified: recurse to recompute its digest.
+                    let child_flags = refresh_subtree_hash(child_node);
+                    flags.merge(child_flags);
+                } else {
+                    // Clean child: reuse cached hash and flags, skip recursion.
+                    flags.merge(child_node.cached_tree_flags.get().unwrap_or_default());
+                }
                 child_node.subtree_hash.hash(&mut hasher);
             }
             crate::LayoutChild::Fragment(fragment) => {
@@ -332,6 +346,8 @@ pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> TreeFlags {
 
     let digest = hasher.finish();
     node.subtree_hash = digest;
+    node.dirty = false;
+    node.cached_tree_flags.set(Some(flags));
     flags
 }
 

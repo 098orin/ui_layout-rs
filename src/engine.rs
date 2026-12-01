@@ -856,10 +856,10 @@ impl LayoutEngine {
     ) -> LineContext {
         // Check cache before hashing so leaf nodes and cold slots pay no key cost.
         let slot_index = intrinsic_pass as usize;
+        let key = crate::cache::make_layout_key(ctx, self, node.subtree_hash);
         if let Some((cached_key, (cached_layout_box, cached_line_ctx))) =
             &node.layout_box_cache[slot_index]
         {
-            let key = crate::cache::make_layout_key(ctx, self, node.subtree_hash);
             if *cached_key == key {
                 #[cfg(feature = "layout-bench")]
                 self.layout_metrics.count_cache_match();
@@ -881,7 +881,6 @@ impl LayoutEngine {
         // 2回目レイアウトもルートヒット到達 or 全再計算のためキャッシュ不要。
         // 書き込みクローン（LayoutBox::clone）を葉で省略し初回コストを削減する。
         if !node.children.is_empty() {
-            let key = crate::cache::make_layout_key(ctx, self, node.subtree_hash);
             node.layout_box_cache[slot_index] = Some((key, (node.layout_box.clone(), out)));
         }
 
@@ -4823,6 +4822,9 @@ impl LayoutEngine {
                         vw,
                         vh,
                         &node.style,
+                        state.cross_margin_start_auto,
+                        state.cross_margin_end_auto,
+                        state.cross_margin,
                     );
 
                     let (parent_assigned_border_width, parent_assigned_border_height) = {
@@ -4847,15 +4849,8 @@ impl LayoutEngine {
                     let _ =
                         self.layout_node(child, &ctx_for_child, EMPTY_LINE_CONTEXT, intrinsic_pass);
 
-                    let margin = self
-                        .resolve_margin(child, base_ctx_for_children)
-                        .unwrap_or_default();
-                    let (main_margin_start, main_margin_end) = axis.edge_main(&margin);
-                    let cross_margin = match axis {
-                        Axis::Horizontal => margin.top + margin.bottom,
-                        Axis::Vertical => margin.left + margin.right,
-                    };
-
+                    let (main_margin_start, main_margin_end) = state.main_margin;
+                    let cross_margin = state.cross_margin.0 + state.cross_margin.1;
                     let tuple = (child.layout_box.width_box(), child.layout_box.height_box());
                     total_border_main +=
                         axis.tuple_main(tuple) + main_margin_start + main_margin_end;
@@ -4908,18 +4903,14 @@ impl LayoutEngine {
         child: &LayoutNode,
         axis: Axis,
         cbc: Option<f32>,
-        vw: f32,
-        vh: f32,
+        _vw: f32,
+        _vh: f32,
         parent_style: &Style,
+        cross_margin_start_auto: bool,
+        cross_margin_end_auto: bool,
+        cross_margin: (f32, f32),
     ) -> Option<f32> {
-        let is_auto_margin = axis
-            .margin_cross_start(&child.style.spacing)
-            .resolve_with(cbc, vw, vh)
-            .is_none()
-            || axis
-                .margin_cross_end(&child.style.spacing)
-                .resolve_with(cbc, vw, vh)
-                .is_none();
+        let is_auto_margin = cross_margin_start_auto || cross_margin_end_auto;
 
         let align = child
             .style
@@ -4930,16 +4921,7 @@ impl LayoutEngine {
         let is_auto_cross = axis.size_cross(&child.style.size) == &LengthOrAuto::Auto;
 
         if !is_auto_margin && matches!(align, AlignItems::Stretch) && is_auto_cross {
-            cbc.map(|v| {
-                v - axis
-                    .margin_cross_start(&child.style.spacing)
-                    .resolve_with(cbc, vw, vh)
-                    .unwrap_or(0.0)
-                    - axis
-                        .margin_cross_end(&child.style.spacing)
-                        .resolve_with(cbc, vw, vh)
-                        .unwrap_or(0.0)
-            })
+            cbc.map(|v| v - cross_margin.0 - cross_margin.1)
         } else {
             None
         }
@@ -5495,34 +5477,6 @@ impl LayoutEngine {
 }
 
 // ==========================================
-
-/// Flattens `display: contents` nodes out of the layout tree for the duration
-/// of a layout pass.
-///
-/// A `display: contents` node generates no layout box, so its `layout_box` is
-/// `None` — its children still participate in layout. When collecting the
-/// layout children of a parent, the `display: contents` node itself is skipped
-/// and its children are inserted directly into the parent's `children` vector.
-/// Because the node is absent from the (flattened) layout tree, `layout_node`
-/// never receives it.
-///
-/// The original tree shape is recorded in each node's `flatten_restore` buffer
-/// so it can be restored afterwards via [`restore_flattened_children`].
-#[derive(Clone, Copy, Default)]
-struct TreeFlags {
-    needs_positioning: bool,
-    has_contents: bool,
-    has_floats: bool,
-}
-
-impl TreeFlags {
-    #[inline]
-    fn merge(&mut self, other: Self) {
-        self.needs_positioning |= other.needs_positioning;
-        self.has_contents |= other.has_contents;
-        self.has_floats |= other.has_floats;
-    }
-}
 
 fn flatten_display_contents(node: &mut LayoutNode) {
     use crate::RestoreEntry;

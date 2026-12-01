@@ -1,6 +1,7 @@
 use crate::{
     CustomChild, Edge, EdgeOption, LayoutBox, LayoutChild, LayoutItem, LineContext, Style,
 };
+use crate::cache::TreeFlags;
 
 /// Per-pass layout cache.
 ///
@@ -119,6 +120,19 @@ pub struct LayoutNode {
     /// re-hashing its whole `Style` during the per-pass digest refresh, which
     /// is most of the work when nothing was touched between passes.
     pub(crate) style_hash: Option<u64>,
+
+    /// Whether this node or its subtree changed since the last layout pass.
+    ///
+    /// Set by [`StyleMut`] on drop when the style was touched, and by
+    /// [`LayoutNode::push_child`]/[`LayoutNode::pop_child`] when children
+    /// change. When `false` at pass start, `refresh_subtree_hash` skips
+    /// re-hashing this subtree and reuses the cached `subtree_hash` and
+    /// [`cached_tree_flags`].
+    pub(crate) dirty: bool,
+
+    /// Cached [`TreeFlags`] from the last successful subtree hash refresh.
+    /// Only valid when `dirty` is `false`.
+    pub(crate) cached_tree_flags: std::cell::Cell<Option<TreeFlags>>,
 }
 
 /// Mutable access to a node's [`Style`], returned by
@@ -160,6 +174,8 @@ impl Drop for StyleMut<'_> {
     fn drop(&mut self) {
         if self.touched {
             self.node.mark_style_dirty();
+            self.node.dirty = true;
+            self.node.cached_tree_flags.set(None);
         }
     }
 }
@@ -176,6 +192,8 @@ impl LayoutNode {
             subtree_hash: 0,
             spacing_resolution: std::cell::Cell::new(None),
             style_hash: None,
+            dirty: true,
+            cached_tree_flags: std::cell::Cell::new(None),
         }
     }
 
@@ -197,6 +215,8 @@ impl LayoutNode {
             subtree_hash: 0,
             spacing_resolution: std::cell::Cell::new(None),
             style_hash: None,
+            dirty: true,
+            cached_tree_flags: std::cell::Cell::new(None),
         }
     }
 
