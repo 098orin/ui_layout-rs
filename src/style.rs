@@ -958,6 +958,61 @@ pub enum Clear {
     Both,
 }
 
+/// A width / height ratio, as used by the CSS `aspect-ratio` property.
+///
+/// The ratio is `width / height`: [`AspectRatio::new(2.0)`](AspectRatio::new)
+/// describes a box twice as wide as it is tall.
+///
+/// Ratios are compared and hashed by their bit pattern (rather than through
+/// `f32`'s own `PartialEq`/`Hash`), so a [`Style`] stays hashable and two
+/// styles with the same ratio always produce the same layout digest.
+///
+/// ```rust
+/// # use ui_layout::AspectRatio;
+/// let ratio: AspectRatio = 1.5.into();
+/// assert_eq!(ratio.get(), 1.5);
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AspectRatio(f32);
+
+impl AspectRatio {
+    /// Creates a ratio of `width / height`.
+    pub const fn new(ratio: f32) -> Self {
+        Self(ratio)
+    }
+
+    /// Returns the ratio (`width / height`).
+    pub const fn get(self) -> f32 {
+        self.0
+    }
+
+    /// Whether the ratio can derive a size: it must be finite and positive.
+    /// Any other value is ignored by the engine, like `auto`.
+    pub(crate) fn is_valid(self) -> bool {
+        self.0.is_finite() && self.0 > 0.0
+    }
+}
+
+impl From<f32> for AspectRatio {
+    fn from(ratio: f32) -> Self {
+        Self(ratio)
+    }
+}
+
+impl PartialEq for AspectRatio {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for AspectRatio {}
+
+impl std::hash::Hash for AspectRatio {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.0.to_bits(), state)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Hash)]
 pub struct Style {
     pub display: Display,
@@ -973,6 +1028,12 @@ pub struct Style {
 
     pub item_style: ItemStyle,
     pub size: SizeStyle,
+
+    /// CSS `aspect-ratio`: derives the axis left `auto` when exactly one of
+    /// `width` / `height` is specified. The ratio applies to the content box,
+    /// matching [`crate::resolve_custom_box_size`].
+    pub aspect_ratio: Option<AspectRatio>,
+
     pub box_sizing: BoxSizing,
     pub spacing: Spacing,
 

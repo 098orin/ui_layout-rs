@@ -5062,6 +5062,45 @@ impl LayoutEngine {
                 )
             });
 
+        // --- aspect-ratio ---
+        // Exactly one resolved axis derives the other (`width / height`), in
+        // content-box space, matching `resolve_custom_box_size`. Deriving here,
+        // before block-level `auto` widths stretch to the containing block,
+        // makes the ratio win over the stretch the way CSS transferred sizes
+        // do. The derived axis is clamped by its own min/max constraints; a
+        // clamp does not re-derive the specified axis.
+        let (content_width, content_height) = match node.style.aspect_ratio {
+            Some(ratio) if ratio.is_valid() => {
+                let ratio = ratio.get();
+                match (content_width, content_height) {
+                    (Some(width), None) => {
+                        let height = self.apply_size_constraints(
+                            width / ratio,
+                            size_style,
+                            ctx,
+                            false,
+                            box_sizing,
+                            padding.top + padding.bottom + border.top + border.bottom,
+                        );
+                        (Some(width), Some(height))
+                    }
+                    (None, Some(height)) => {
+                        let width = self.apply_size_constraints(
+                            height * ratio,
+                            size_style,
+                            ctx,
+                            true,
+                            box_sizing,
+                            padding.left + padding.right + border.left + border.right,
+                        );
+                        (Some(width), Some(height))
+                    }
+                    _ => (content_width, content_height),
+                }
+            }
+            _ => (content_width, content_height),
+        };
+
         ((content_width, content_height), border, padding)
     }
 
