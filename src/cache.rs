@@ -82,16 +82,179 @@ impl std::hash::Hasher for LaneHasher {
     }
 }
 
+/// Folds a value into the digest unless it is left at its default.
+///
+/// A property that was never set costs no words, which is what keeps the
+/// common style (no grid template, automatic placement, no ratio, zero
+/// padding) cheap. The digest is only ever compared against the same node's
+/// previous digest, so skipping a default value stays a function of the style.
+#[inline]
+fn non_default<S, T>(state: &mut S, value: &T)
+where
+    S: std::hash::Hasher,
+    T: std::hash::Hash + PartialEq + Default,
+{
+    if *value != T::default() {
+        std::hash::Hash::hash(value, state);
+    }
+}
+
+/// Digest of the parts of a [`crate::Style`] that can change layout.
+///
+/// Every property the engine reads participates, so a style change still
+/// invalidates the cached boxes that depended on it; only properties left at
+/// their default are skipped.
+fn hash_layout_style<S: std::hash::Hasher>(style: &crate::Style, state: &mut S) {
+    use std::hash::Hasher;
+
+    // Destructured without `..`, so adding a field to any of these types fails
+    // to compile here instead of silently dropping out of the digest.
+    let crate::Style {
+        display,
+        float,
+        clear,
+        position,
+        item_style,
+        size,
+        aspect_ratio,
+        box_sizing,
+        spacing,
+        line_height,
+        justify_items,
+        justify_content,
+        align_items,
+        align_content,
+        flex_direction,
+        flex_wrap,
+        column_gap,
+        row_gap,
+        grid_template_columns,
+        grid_template_rows,
+        grid_template_areas,
+        grid_column,
+        grid_row,
+        grid_area,
+    } = style;
+    let crate::PositionStyle {
+        kind,
+        top,
+        right,
+        bottom,
+        left,
+    } = position;
+    let crate::ItemStyle {
+        flex_grow,
+        flex_shrink,
+        flex_basis,
+        align_self,
+        justify_self,
+    } = item_style;
+    let crate::SizeStyle {
+        width,
+        height,
+        min_width,
+        max_width,
+        min_height,
+        max_height,
+        auto_behavior,
+    } = size;
+    let crate::Spacing {
+        margin_top,
+        margin_bottom,
+        margin_left,
+        margin_right,
+        border_top,
+        border_bottom,
+        border_left,
+        border_right,
+        padding_top,
+        padding_bottom,
+        padding_left,
+        padding_right,
+    } = spacing;
+
+    std::hash::Hash::hash(display, state);
+
+    non_default(state, float);
+    non_default(state, clear);
+    non_default(state, kind);
+    non_default(state, top);
+    non_default(state, right);
+    non_default(state, bottom);
+    non_default(state, left);
+
+    if *flex_grow != 0.0 {
+        Hasher::write_u64(state, u64::from(flex_grow.to_bits()));
+    }
+    if *flex_shrink != 0.0 {
+        Hasher::write_u64(state, u64::from(flex_shrink.to_bits()));
+    }
+    non_default(state, flex_basis);
+    non_default(state, align_self);
+    non_default(state, justify_self);
+
+    non_default(state, width);
+    non_default(state, height);
+    non_default(state, min_width);
+    non_default(state, max_width);
+    non_default(state, min_height);
+    non_default(state, max_height);
+    non_default(state, auto_behavior);
+
+    if let Some(ratio) = aspect_ratio {
+        std::hash::Hash::hash(ratio, state);
+    }
+    non_default(state, box_sizing);
+
+    non_default(state, margin_top);
+    non_default(state, margin_bottom);
+    non_default(state, margin_left);
+    non_default(state, margin_right);
+    non_default(state, border_top);
+    non_default(state, border_bottom);
+    non_default(state, border_left);
+    non_default(state, border_right);
+    non_default(state, padding_top);
+    non_default(state, padding_bottom);
+    non_default(state, padding_left);
+    non_default(state, padding_right);
+
+    non_default(state, line_height);
+    non_default(state, justify_items);
+    non_default(state, justify_content);
+    non_default(state, align_items);
+    non_default(state, align_content);
+    non_default(state, flex_direction);
+    non_default(state, flex_wrap);
+    non_default(state, column_gap);
+    non_default(state, row_gap);
+
+    if !grid_template_columns.is_empty() {
+        std::hash::Hash::hash(grid_template_columns, state);
+    }
+    if !grid_template_rows.is_empty() {
+        std::hash::Hash::hash(grid_template_rows, state);
+    }
+    if !grid_template_areas.is_empty() {
+        std::hash::Hash::hash(grid_template_areas, state);
+    }
+    non_default(state, grid_column);
+    non_default(state, grid_row);
+    if let Some(area) = grid_area {
+        std::hash::Hash::hash(area, state);
+    }
+}
+
 /// Digest of a single [`crate::Style`].
 ///
 /// Nodes remember this digest, so a style that was not touched between two
 /// layout passes is hashed once instead of on every pass.
 #[inline]
 pub(crate) fn style_digest(style: &crate::Style) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hasher;
 
     let mut hasher = LaneHasher::default();
-    style.hash(&mut hasher);
+    hash_layout_style(style, &mut hasher);
     hasher.finish()
 }
 
