@@ -774,6 +774,10 @@ impl LayoutEngine {
         // positioned, floated or flattened skips all of them.
         let flags = crate::cache::refresh_subtree_hash(root);
 
+        if flags.has_contents {
+            flatten_display_contents(root);
+        }
+
         let engine = LayoutEngine {
             viewport_width: width,
             viewport_height: height,
@@ -1203,6 +1207,20 @@ impl LayoutEngine {
             self.viewport_width,
             self.viewport_height,
         );
+
+        // Only now are the columns definite, which is what an item's ratio
+        // needs to transfer a height to its row.
+        if !intrinsic_pass {
+            self.apply_grid_aspect_ratios(
+                node,
+                &slots,
+                &columns,
+                column_gap,
+                &mut row_intrinsic,
+                &base_ctx,
+            );
+        }
+
         let rows = resolve_grid_tracks(
             &rows,
             row_count,
@@ -5067,46 +5085,117 @@ impl LayoutEngine {
                 )
             });
 
-        // --- aspect-ratio ---
-        // Exactly one resolved axis derives the other (`width / height`), in
-        // content-box space, matching `resolve_custom_box_size`. Deriving here,
-        // before block-level `auto` widths stretch to the containing block,
-        // makes the ratio win over the stretch the way CSS transferred sizes
-        // do. The derived axis is clamped by its own min/max constraints; a
-        // clamp does not re-derive the specified axis.
-        let (content_width, content_height) = match node.style.aspect_ratio {
-            Some(ratio) if ratio.is_valid() => {
-                let ratio = ratio.get();
-                match (content_width, content_height) {
-                    (Some(width), None) => {
-                        let height = self.apply_size_constraints(
-                            width / ratio,
-                            size_style,
-                            ctx,
-                            false,
-                            box_sizing,
-                            padding.top + padding.bottom + border.top + border.bottom,
-                        );
-                        (Some(width), Some(height))
-                    }
-                    (None, Some(height)) => {
-                        let width = self.apply_size_constraints(
-                            height * ratio,
-                            size_style,
-                            ctx,
-                            true,
-                            box_sizing,
-                            padding.left + padding.right + border.left + border.right,
-                        );
-                        (Some(width), Some(height))
-                    }
-                    _ => (content_width, content_height),
-                }
-            }
-            _ => (content_width, content_height),
-        };
+        // Deriving here, before block-level `auto` widths stretch, lets a
+        // definite height win over the stretch.
+        let size =
+            self.apply_aspect_ratio(node, ctx, (content_width, content_height), border, padding);
 
-        ((content_width, content_height), border, padding)
+        (size, border, padding)
+    }
+
+    /// Raises each row's base size to the height that `aspect-ratio` transfers
+    /// from the column tracks.
+    ///
+    /// Only items whose inline size comes from the track (`auto` width,
+    /// `justify-self: stretch`) and whose height is `auto` transfer anything;
+    /// for any other item the height was already known when the rows were
+    /// first sized.
+    fn apply_grid_aspect_ratios(
+        &self,
+        node: &LayoutNode,
+        slots: &[GridItemSlot],
+        columns: &[f32],
+        column_gap: f32,
+        row_intrinsic: &mut [f32],
+        ctx: &InternalLayoutContext,
+    ) {
+        for slot in slots {
+            let LayoutItem::Node(index) = slot.item else {
+                continue;
+            };
+            let child = node.children[index].node().unwrap();
+            let justify = child
+                .style
+                .item_style
+                .justify_self
+                .unwrap_or(node.style.justify_items);
+            if !matches!(child.style.size.width, LengthOrAuto::Auto)
+                || !matches!(child.style.size.height, LengthOrAuto::Auto)
+                || !matches!(justify, JustifyItems::Stretch)
+            {
+                continue;
+            }
+
+            let span = slot.column_span.max(1);
+            let track_width = columns.iter().skip(slot.column).take(span).sum::<f32>()
+                + column_gap * span.saturating_sub(1) as f32;
+            let padding = self.resolve_padding(child, ctx);
+            let border = self.resolve_border(child, ctx);
+            let horizontal = padding.left + padding.right + border.left + border.right;
+            let vertical = padding.top + padding.bottom + border.top + border.bottom;
+            let (_, content_height) = self.apply_aspect_ratio(
+                child,
+                ctx,
+                (Some((track_width - horizontal).max(0.0)), None),
+                border,
+                padding,
+            );
+            let Some(content_height) = content_height else {
+                continue;
+            };
+            row_intrinsic[slot.row] = row_intrinsic[slot.row].max(content_height + vertical);
+        }
+    }
+
+    /// Fills in the axis a node leaves `auto` from its `aspect-ratio`.
+    ///
+    /// `size` is the already-resolved content-box `(width, height)`; the ratio
+    /// (`width / height`) only applies when exactly one of them is definite.
+    /// The derived axis is clamped by its own min/max constraints and is never
+    /// fed back into the other axis, matching `resolve_custom_box_size`.
+    ///
+    /// Callers control which axis is definite first: a block-level box derives
+    /// from its stretched `auto` width, a flex or grid item from the size its
+    /// parent assigned, and a grid row from its track width.
+    #[inline]
+    fn apply_aspect_ratio(
+        &self,
+        node: &LayoutNode,
+        ctx: &InternalLayoutContext,
+        (width, height): (Option<f32>, Option<f32>),
+        border: Edge,
+        padding: Edge,
+    ) -> (Option<f32>, Option<f32>) {
+        let Some(ratio) = node.style.aspect_ratio.filter(|ratio| ratio.is_valid()) else {
+            return (width, height);
+        };
+        let ratio = ratio.get();
+
+        match (width, height) {
+            (Some(width), None) => {
+                let height = self.apply_size_constraints(
+                    width / ratio,
+                    &node.style.size,
+                    ctx,
+                    false,
+                    &node.style.box_sizing,
+                    padding.top + padding.bottom + border.top + border.bottom,
+                );
+                (Some(width), Some(height))
+            }
+            (None, Some(height)) => {
+                let width = self.apply_size_constraints(
+                    height * ratio,
+                    &node.style.size,
+                    ctx,
+                    true,
+                    &node.style.box_sizing,
+                    padding.left + padding.right + border.left + border.right,
+                );
+                (Some(width), Some(height))
+            }
+            size => size,
+        }
     }
 
     /// Applies min/max size constraints to a dimension value.
