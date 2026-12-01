@@ -2858,6 +2858,15 @@ impl LayoutEngine {
                 line_spans,
             });
 
+            if node.style.display.inner() == Some(InnerDisplay::FlowRoot) && has_only_blocks {
+                let content_height = if let LayoutBox::InlineBox(inline) = &node.layout_box {
+                    inline.box_model.content_box.height
+                } else {
+                    0.0
+                };
+                Self::apply_block_align_content(node, content_height, children_height);
+            }
+
             // Inline-block advances the inline cursor by its full width (it is
             // an atomic inline-level box).  Normal inline boxes only advance
             // by the placed current_x (the line-end position within the line).
@@ -2985,6 +2994,13 @@ impl LayoutEngine {
             enforce_fixed_layout_height(node);
             let block_height = node.layout_box.height_box();
 
+            let content_height = if let LayoutBox::BlockBox(model) = &node.layout_box {
+                model.content_box.height
+            } else {
+                block_height
+            };
+            Self::apply_block_align_content(node, content_height, children_h);
+
             LineContext {
                 end_pos: (0.0, end_y + block_height),
                 current_x: parent_current_x + current_x,
@@ -3000,6 +3016,62 @@ impl LayoutEngine {
                 } else {
                     0.0
                 },
+            }
+        }
+    }
+
+    fn apply_block_align_content(node: &mut LayoutNode, content_height: f32, children_h: f32) {
+        let free_space = (content_height - children_h).max(0.0);
+        if free_space <= 0.0 {
+            return;
+        }
+        let align = node.style.align_content;
+        let align = if align == AlignContent::Stretch {
+            AlignContent::Start
+        } else {
+            align
+        };
+        let (offset, _, _) = resolve_align_content(align, free_space, 1);
+        if offset.abs() <= f32::EPSILON {
+            return;
+        }
+        let mut shifted = false;
+        for child in &mut node.children {
+            match child {
+                LayoutChild::Node(child_node) => {
+                    if child_node.style.position.kind.is_out_of_flow()
+                        || child_node.style.float != crate::Float::None
+                    {
+                        continue;
+                    }
+                    child_node.layout_box.shift_with_spans(0.0, offset);
+                    shifted = true;
+                }
+                LayoutChild::Fragment(fragment) => {
+                    fragment.placement.offset.1 += offset;
+                    shifted = true;
+                }
+                LayoutChild::Custom(custom) => {
+                    if custom.style().position.kind.is_out_of_flow()
+                        || custom.style().float != crate::Float::None
+                    {
+                        continue;
+                    }
+                    if let Some(result) = custom.result_mut() {
+                        result.box_model.shift(0.0, offset);
+                        for span in &mut result.spans {
+                            span.line_pos.1 += offset;
+                        }
+                    }
+                    shifted = true;
+                }
+            }
+        }
+        if shifted {
+            match &mut node.layout_box {
+                LayoutBox::BlockBox(model) => model.children_box.y += offset,
+                LayoutBox::InlineBox(inline) => inline.box_model.children_box.y += offset,
+                LayoutBox::None => {}
             }
         }
     }
@@ -5191,6 +5263,28 @@ impl LayoutEngine {
                     true,
                     &node.style.box_sizing,
                     padding.left + padding.right + border.left + border.right,
+                );
+                (Some(width), Some(height))
+            }
+            (None, None) => {
+                let Some(containing_width) = ctx.containing_block_width else {
+                    return (None, None);
+                };
+                let width = self.apply_size_constraints(
+                    containing_width,
+                    &node.style.size,
+                    ctx,
+                    true,
+                    &node.style.box_sizing,
+                    padding.left + padding.right + border.left + border.right,
+                );
+                let height = self.apply_size_constraints(
+                    width / ratio,
+                    &node.style.size,
+                    ctx,
+                    false,
+                    &node.style.box_sizing,
+                    padding.top + padding.bottom + border.top + border.bottom,
                 );
                 (Some(width), Some(height))
             }

@@ -982,3 +982,213 @@ fn block_display_none() {
     assert_eq!(root.layout_box.width(), 0.0);
     assert_eq!(root.layout_box.height(), 0.0);
 }
+
+// --- Align content (CSS Box Alignment 3) for block containers ---
+
+fn align_root(height: LengthOrAuto, align: AlignContent) -> LayoutNode {
+    LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height,
+                ..Default::default()
+            },
+            align_content: align,
+            ..Default::default()
+        },
+        [
+            new_child(30.0, 0.0),
+            new_child(40.0, 0.0),
+            new_child(20.0, 0.0),
+        ],
+    )
+}
+
+#[test]
+fn align_content_center_shifts_block_children() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::Center);
+    // content 30 + 40 + 20 = 90, free space 110, center offset 55
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 55.0);
+    assert_eq!(block_box(node(&root, 1)).border_box.y, 85.0);
+    assert_eq!(block_box(node(&root, 2)).border_box.y, 125.0);
+}
+
+#[test]
+fn align_content_end_shifts_block_children_to_bottom() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::End);
+    // free space 110, end offset 110
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 110.0);
+    assert_eq!(block_box(node(&root, 1)).border_box.y, 140.0);
+    assert_eq!(block_box(node(&root, 2)).border_box.y, 180.0);
+    assert_eq!(block_box(&root).content_box.height, 200.0);
+}
+
+#[test]
+fn align_content_start_is_no_op() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::Start);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 0.0);
+    assert_eq!(block_box(node(&root, 1)).border_box.y, 30.0);
+    assert_eq!(block_box(node(&root, 2)).border_box.y, 70.0);
+}
+
+#[test]
+fn align_content_stretch_acts_as_start() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::Stretch);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 0.0);
+    assert_eq!(block_box(node(&root, 1)).border_box.y, 30.0);
+}
+
+#[test]
+fn align_content_auto_height_is_no_op() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            align_content: AlignContent::End,
+            ..Default::default()
+        },
+        [new_child(30.0, 0.0), new_child(40.0, 0.0)],
+    );
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 0.0);
+    assert_eq!(block_box(node(&root, 1)).border_box.y, 30.0);
+    assert_eq!(block_box(&root).content_box.height, 70.0);
+}
+
+#[test]
+fn align_content_space_between_falls_back_to_start() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::SpaceBetween);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 0.0);
+}
+
+#[test]
+fn align_content_space_around_centers_single_subject() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::SpaceAround);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 55.0);
+}
+
+#[test]
+fn align_content_space_evenly_centers_single_subject() {
+    let mut root = align_root(LengthOrAuto::Length(Length::Px(200.0)), AlignContent::SpaceEvenly);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(node(&root, 0)).border_box.y, 55.0);
+}
+
+#[test]
+fn align_content_preserves_sibling_gaps() {
+    // Margin collapsing is preserved: align-content shifts the whole group,
+    // keeping the gap between children identical.
+    let make = |align: AlignContent| {
+        LayoutNode::with_children(
+            Style {
+                size: SizeStyle {
+                    width: LengthOrAuto::Length(Length::Px(200.0)),
+                    height: LengthOrAuto::Length(Length::Px(200.0)),
+                    ..Default::default()
+                },
+                align_content: align,
+                ..Default::default()
+            },
+            [block_child(30.0, 10.0, 10.0), block_child(40.0, 5.0, 0.0)],
+        )
+    };
+    let mut start = make(AlignContent::Start);
+    let mut end = make(AlignContent::End);
+    LayoutEngine::layout(&mut start, 800.0, 600.0);
+    LayoutEngine::layout(&mut end, 800.0, 600.0);
+
+    let s1 = block_box(node(&start, 0));
+    let s2 = block_box(node(&start, 1));
+    let e1 = block_box(node(&end, 0));
+    let e2 = block_box(node(&end, 1));
+
+    assert_eq!(
+        s2.border_box.y - s1.border_box.y,
+        e2.border_box.y - e1.border_box.y
+    );
+    assert_eq!(
+        e1.border_box.y - s1.border_box.y,
+        e2.border_box.y - s2.border_box.y
+    );
+    assert!(e1.border_box.y > s1.border_box.y);
+}
+
+fn float_y(n: &LayoutNode) -> f32 {
+    match &n.layout_box {
+        LayoutBox::BlockBox(b) => b.border_box.y,
+        LayoutBox::InlineBox(inline) => inline.box_model.border_box.y,
+        LayoutBox::None => 0.0,
+    }
+}
+
+#[test]
+fn align_content_float_not_shifted() {
+    let make = |align: AlignContent| {
+        LayoutNode::with_children(
+            Style {
+                size: SizeStyle {
+                    width: LengthOrAuto::Length(Length::Px(200.0)),
+                    height: LengthOrAuto::Length(Length::Px(200.0)),
+                    ..Default::default()
+                },
+                align_content: align,
+                ..Default::default()
+            },
+            [new_child(30.0, 0.0), floated(40.0, 10.0, Float::Left)],
+        )
+    };
+    let mut with = make(AlignContent::End);
+    let mut without = make(AlignContent::Start);
+    LayoutEngine::layout(&mut with, 800.0, 600.0);
+    LayoutEngine::layout(&mut without, 800.0, 600.0);
+
+    // The float keeps its natural position regardless of align-content.
+    assert_eq!(float_y(node(&with, 1)), float_y(node(&without, 1)));
+    // The in-flow block child moves to the bottom with `end`.
+    assert!(
+        block_box(node(&with, 0)).border_box.y
+            > block_box(node(&without, 0)).border_box.y
+    );
+}
+
+#[test]
+fn align_content_inline_block_with_definite_height() {
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(200.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [LayoutNode::with_children(
+            Style {
+                display: Display::parse("inline-block").unwrap(),
+                size: SizeStyle {
+                    width: LengthOrAuto::Length(Length::Px(100.0)),
+                    height: LengthOrAuto::Length(Length::Px(100.0)),
+                    ..Default::default()
+                },
+                align_content: AlignContent::End,
+                ..Default::default()
+            },
+            [new_child(30.0, 0.0), new_child(40.0, 0.0)],
+        )],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let ib = node(&root, 0);
+    // content 30 + 40 = 70, free space 30, end offset 30
+    assert_eq!(block_box(node(ib, 0)).border_box.y, 30.0);
+    assert_eq!(block_box(node(ib, 1)).border_box.y, 60.0);
+}
