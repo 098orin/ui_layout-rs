@@ -33,12 +33,12 @@ pub(crate) enum RestoreEntry {
 
 /// Key identifying the inputs a node's spacing was resolved against.
 ///
-/// Resolving spacing depends on the node's own style (covered by
-/// `subtree_hash`, which is refreshed before every pass), on the containing
-/// block width used for percentages, and on the viewport used for `vw`/`vh`.
+/// Resolving spacing depends only on the node's own style (covered by
+/// `style_hash`), on the containing block width used for percentages, and on
+/// the viewport used for `vw`/`vh`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SpacingKey {
-    subtree_hash: u64,
+    style_hash: u64,
     containing_width: Option<u32>,
     viewport_width: u32,
     viewport_height: u32,
@@ -47,13 +47,13 @@ pub(crate) struct SpacingKey {
 impl SpacingKey {
     #[inline]
     pub(crate) fn new(
-        subtree_hash: u64,
+        style_hash: u64,
         containing_width: Option<f32>,
         viewport_width: f32,
         viewport_height: f32,
     ) -> Self {
         Self {
-            subtree_hash,
+            style_hash,
             containing_width: containing_width.map(f32::to_bits),
             viewport_width: viewport_width.to_bits(),
             viewport_height: viewport_height.to_bits(),
@@ -220,13 +220,20 @@ impl LayoutNode {
     /// Returns the digest of the node's own style, re-hashing it only when it
     /// changed since the last call.
     pub(crate) fn cached_style_hash(&mut self) -> u64 {
+        let hash = self.current_style_hash();
+        self.style_hash = Some(hash);
+        hash
+    }
+
+    /// Returns the digest of the node's own style, hashing it only when the
+    /// cached digest is stale.
+    ///
+    /// The pass-start digest refresh leaves every node clean, so the fallback
+    /// only runs for a node the engine rewrote itself after that refresh.
+    pub(crate) fn current_style_hash(&self) -> u64 {
         match self.style_hash {
             Some(hash) => hash,
-            None => {
-                let hash = crate::cache::style_digest(&self.style);
-                self.style_hash = Some(hash);
-                hash
-            }
+            None => crate::cache::style_digest(&self.style),
         }
     }
 

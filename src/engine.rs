@@ -5155,7 +5155,7 @@ impl LayoutEngine {
     #[inline]
     fn resolve_spacing(&self, node: &LayoutNode, ctx: &InternalLayoutContext) -> SpacingResolution {
         let key = SpacingKey::new(
-            node.subtree_hash,
+            node.current_style_hash(),
             ctx.containing_block_width,
             self.viewport_width,
             self.viewport_height,
