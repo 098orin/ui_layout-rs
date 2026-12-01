@@ -769,10 +769,10 @@ impl LayoutEngine {
         // A cached box may only be reused while the node's style and subtree
         // are unchanged, so the subtree digests are refreshed before every
         // pass. Cached boxes themselves survive, which keeps repeated layouts
-        // of an unchanged tree cheap.
-        crate::cache::refresh_subtree_hash(root);
-
-        let flags = flatten_display_contents(root);
+        // of an unchanged tree cheap. The same walk reports what the
+        // whole-tree passes below have to do, so a tree with nothing
+        // positioned, floated or flattened skips all of them.
+        let flags = crate::cache::refresh_subtree_hash(root);
 
         let engine = LayoutEngine {
             viewport_width: width,
@@ -805,18 +805,23 @@ impl LayoutEngine {
                 model.children_box.height += root_ctx.margin_end;
             }
         }
-        engine.apply_positioning(
-            root,
-            (0.0, 0.0),
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width,
-                height,
-            },
-        );
+        // Nothing moves when no node is offset from static flow.
+        if flags.needs_positioning {
+            engine.apply_positioning(
+                root,
+                (0.0, 0.0),
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                },
+            );
+        }
 
-        restore_flattened_children(root);
+        if flags.has_contents {
+            restore_flattened_children(root);
+        }
 
         #[cfg(feature = "layout-bench")]
         println!(
@@ -5336,24 +5341,14 @@ impl TreeFlags {
     }
 }
 
-fn flatten_display_contents(node: &mut LayoutNode) -> TreeFlags {
+fn flatten_display_contents(node: &mut LayoutNode) {
     use crate::RestoreEntry;
 
-    let mut flags = TreeFlags {
-        needs_positioning: node.style.position.kind != Position::Static,
-        has_contents: false,
-        has_floats: node.style.float != crate::Float::None,
-    };
     let mut has_contents_child = false;
     for child in &mut node.children {
         match child {
             LayoutChild::Node(child) => {
-                if child.children.is_empty() {
-                    flags.needs_positioning |= child.style.position.kind != Position::Static;
-                    flags.has_floats |= child.style.float != crate::Float::None;
-                } else {
-                    flags.merge(flatten_display_contents(child));
-                }
+                flatten_display_contents(child);
                 has_contents_child |= child.style.display == Display::Contents;
             }
             LayoutChild::Custom(child) => {
@@ -5364,12 +5359,11 @@ fn flatten_display_contents(node: &mut LayoutNode) -> TreeFlags {
     }
 
     if !has_contents_child {
-        // No display: contents anywhere in this subtree: keep the children as-is
-        // and clear any stale restore entries from a previous layout pass.
+        // Keep this node's children as-is; deeper nodes were handled by the
+        // recursion above. Clears any stale entries from a previous pass.
         node.flatten_restore.clear();
-        return flags;
+        return;
     }
-    flags.has_contents = true;
 
     let mut new_children = Vec::with_capacity(node.children.len());
     let mut restore = Vec::with_capacity(node.children.len());
@@ -5402,7 +5396,6 @@ fn flatten_display_contents(node: &mut LayoutNode) -> TreeFlags {
 
     node.children = new_children;
     node.flatten_restore = restore;
-    flags
 }
 
 /// Restores the tree shape after a layout pass temporarily flattened

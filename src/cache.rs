@@ -258,14 +258,38 @@ pub(crate) fn style_digest(style: &crate::Style) -> u64 {
     hasher.finish()
 }
 
+/// What the whole-tree passes after sizing still have to do.
+///
+/// Collected by [`refresh_subtree_hash`], whose walk already visits every
+/// node, so the passes do not need a traversal of their own just to find out
+/// whether they have anything to do.
+#[derive(Clone, Copy)]
+pub(crate) struct TreeFlags {
+    /// Some node is offset from static flow, so positioning can move it.
+    pub needs_positioning: bool,
+    /// Some node is `display: contents` and has to be flattened out.
+    pub has_contents: bool,
+    /// Float-aware layout applies somewhere in the tree.
+    pub has_floats: bool,
+}
+
+impl TreeFlags {
+    #[inline]
+    fn merge(&mut self, other: Self) {
+        self.needs_positioning |= other.needs_positioning;
+        self.has_contents |= other.has_contents;
+        self.has_floats |= other.has_floats;
+    }
+}
+
 /// Refreshes [`crate::LayoutNode::subtree_hash`] for a node and its subtree,
-/// returning the node's digest.
+/// returning the [`TreeFlags`] of the subtree.
 ///
 /// The digest covers the node's style, the shape of its children and every
 /// descendant's digest, so a cached box can only be reused while nothing it
 /// depends on has changed. Custom objects' internal state is opaque; only
 /// their style participates.
-pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> u64 {
+pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> TreeFlags {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = LaneHasher::default();
@@ -274,11 +298,18 @@ pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> u64 {
     node.cached_style_hash().hash(&mut hasher);
     node.children.len().hash(&mut hasher);
 
+    let mut flags = TreeFlags {
+        needs_positioning: node.style.position.kind != crate::Position::Static,
+        has_contents: node.style.display == crate::Display::Contents,
+        has_floats: node.style.float != crate::Float::None,
+    };
+
     for child in &mut node.children {
         match child {
             crate::LayoutChild::Node(child_node) => {
                 0u8.hash(&mut hasher);
-                refresh_subtree_hash(child_node).hash(&mut hasher);
+                flags.merge(refresh_subtree_hash(child_node));
+                child_node.subtree_hash.hash(&mut hasher);
             }
             crate::LayoutChild::Fragment(fragment) => {
                 1u8.hash(&mut hasher);
@@ -292,14 +323,16 @@ pub(crate) fn refresh_subtree_hash(node: &mut crate::LayoutNode) -> u64 {
             }
             crate::LayoutChild::Custom(custom) => {
                 2u8.hash(&mut hasher);
-                custom.style().hash(&mut hasher);
+                let style = custom.style();
+                style.hash(&mut hasher);
+                flags.has_contents |= style.display == crate::Display::Contents;
             }
         }
     }
 
     let digest = hasher.finish();
     node.subtree_hash = digest;
-    digest
+    flags
 }
 
 #[inline]
