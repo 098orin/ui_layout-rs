@@ -127,6 +127,8 @@ and this project loosely follows Semantic Versioning.
   #[inline] on hot Axis accessors / flex_state_outer_main_size /
   create_box_model, and cache write skip for leaf nodes.
 
+---
+
 ## [0.13.4]
 
 ### Fixed
