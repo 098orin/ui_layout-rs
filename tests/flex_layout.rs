@@ -1978,3 +1978,128 @@ fn bottom_anchored_out_of_flow_shifts_up_for_min_height() {
         anchor_bottom
     );
 }
+
+/// An item whose main size is `auto` and whose `flex-basis` is `auto` takes
+/// its max-content size, not the width it would stretch to in the containing
+/// block.
+///
+/// GitHub's SplitPageLayout relies on this: its right-hand pane is an
+/// `auto`-width flex item (its content is a fixed 320px column), and the
+/// content region is `flex: 1 1 0` with `min-width: 1px`. Measuring the pane
+/// against the whole line made it fill the container, so a wrapping line held
+/// the pane alone at the full width and the growing region collapsed to its
+/// 1px minimum.
+#[test]
+fn auto_width_item_uses_max_content_size_not_the_whole_line() {
+    let content = LayoutNode::new(Style {
+        size: SizeStyle {
+            width: LengthOrAuto::Length(Length::Percent(100.0)),
+            min_width: LengthOrAuto::Length(Length::Px(1.0)),
+            ..Default::default()
+        },
+        item_style: ItemStyle {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: LengthOrAuto::Length(Length::Px(0.0)),
+            ..Default::default()
+        },
+        display: Display::OutsideInner {
+            outer: OuterDisplay::Block,
+            inner: InnerDisplay::Flex,
+        },
+        flex_direction: FlexDirection::Column,
+        ..Default::default()
+    });
+
+    let pane_content = LayoutNode::new(Style {
+        size: SizeStyle {
+            width: LengthOrAuto::Length(Length::Px(320.0)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let pane = LayoutNode::with_children(
+        Style {
+            item_style: ItemStyle {
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [pane_content],
+    );
+
+    let mut root = LayoutNode::with_children(
+        Style {
+            flex_wrap: FlexWrap::Wrap,
+            ..flex_container(1440.0, 600.0, FlexDirection::Row)
+        },
+        [content, pane],
+    );
+
+    LayoutEngine::layout(&mut root, 1440.0, 600.0);
+
+    assert!(
+        approx_eq(block_box(node(&root, 0)).content_box.width, 1120.0),
+        "the growing region should take the space the pane leaves, got {}",
+        block_box(node(&root, 0)).content_box.width
+    );
+    assert!(
+        approx_eq(block_box(node(&root, 1)).content_box.width, 320.0),
+        "the auto-width pane should keep its max-content width, got {}",
+        block_box(node(&root, 1)).content_box.width
+    );
+}
+
+/// `flex-basis: auto` with `width: auto` must be measured from the item's
+/// content, not stretched to the containing block's width. A percentage-width
+/// child inside the item must resolve against an indefinite containing block
+/// during the basis measurement.
+#[test]
+fn auto_basis_auto_width_item_measures_content_not_container_width() {
+    let inner = LayoutNode::new(Style {
+        size: SizeStyle {
+            width: LengthOrAuto::Length(Length::Px(320.0)),
+            height: LengthOrAuto::Length(Length::Px(40.0)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let pane_content = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Percent(100.0)),
+                height: LengthOrAuto::Length(Length::Px(40.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [inner],
+    );
+
+    let pane = LayoutNode::with_children(
+        Style {
+            item_style: ItemStyle {
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [pane_content],
+    );
+
+    let mut root = LayoutNode::with_children(
+        Style {
+            ..flex_container(800.0, 200.0, FlexDirection::Row)
+        },
+        [pane],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 200.0);
+
+    assert!(
+        approx_eq(block_box(node(&root, 0)).content_box.width, 320.0),
+        "the auto-basis/auto-width item should measure its content (320), got {}",
+        block_box(node(&root, 0)).content_box.width
+    );
+}

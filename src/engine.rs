@@ -4603,7 +4603,7 @@ impl LayoutEngine {
                                 None => {
                                     let _ = self.layout_node(
                                         node,
-                                        &measured_ctx,
+                                        &Self::indefinite_main_ctx(measured_ctx, axis),
                                         EMPTY_LINE_CONTEXT,
                                         true,
                                     );
@@ -4667,6 +4667,23 @@ impl LayoutEngine {
         }
 
         total_grow
+    }
+
+    /// Returns a measurement context whose main-axis containing block is
+    /// indefinite, so that `flex-basis: auto` with `width: auto` is measured
+    /// from the item's content instead of being stretched to the containing
+    /// block's main size.
+    fn indefinite_main_ctx(ctx: InternalLayoutContext, axis: Axis) -> InternalLayoutContext {
+        match axis {
+            Axis::Horizontal => InternalLayoutContext {
+                containing_block_width: None,
+                ..ctx
+            },
+            Axis::Vertical => InternalLayoutContext {
+                containing_block_height: None,
+                ..ctx
+            },
+        }
     }
 
     fn flex_grow_redistribution(
