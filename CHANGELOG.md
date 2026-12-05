@@ -48,6 +48,11 @@ and this project loosely follows Semantic Versioning.
 
 ### Fixed
 
+* `flex-basis: auto` with `width: auto` on a flex item was measured against the
+  containing block's full main size, stretching it to the container width
+  instead of deriving it from the item's content. The item is now measured
+  against an indefinite main-axis containing block, so its base size resolves
+  to the content size per the flexbox spec.
 * Layout cache correctness: a cached box is now keyed by the size the parent
   assigned (`parent_assigned_border_*`), the available width, the inline start
   position and whether floats are involved, plus a digest of the node's style
