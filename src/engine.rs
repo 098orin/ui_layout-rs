@@ -2381,10 +2381,13 @@ impl LayoutEngine {
         // the height of the next text line.
         if child_is_inline && child_node.style.display.inner() == Some(InnerDisplay::Flow) {
             for line_box in child_node.layout_box.iter() {
+                // Inline (non-atomic) elements' vertical padding/border do not
+                // affect the line box height (CSS 2.1 §10.8); only the content
+                // (text) height contributes.
                 state.accum.max_inline_line_height = state
                     .accum
                     .max_inline_line_height
-                    .max(line_box.border_box.height);
+                    .max(line_box.content_box.height);
             }
         }
 
@@ -3424,6 +3427,7 @@ impl LayoutEngine {
 
         let cbm = base_ctx_for_children.containing_block_main(axis);
         let vw = self.viewport_width;
+
         let vh = self.viewport_height;
 
         let gap = axis
@@ -4626,8 +4630,12 @@ impl LayoutEngine {
                             // This prevents nested growing flex items from collapsing below their
                             // content's required size.
                             if cbm.is_none() && node.style.item_style.flex_grow > 0.0 {
-                                let _ =
-                                    self.layout_node(node, &measured_ctx, EMPTY_LINE_CONTEXT, true);
+                                let _ = self.layout_node(
+                                    node,
+                                    &Self::indefinite_main_ctx(measured_ctx.clone(), axis),
+                                    EMPTY_LINE_CONTEXT,
+                                    true,
+                                );
                                 let content_main =
                                     axis.rect_main(&layout_box_content_box(&node.layout_box));
                                 v.max(content_main)
@@ -4726,6 +4734,7 @@ impl LayoutEngine {
         match axis {
             Axis::Horizontal => InternalLayoutContext {
                 containing_block_width: None,
+                available_width: None,
                 ..ctx
             },
             Axis::Vertical => InternalLayoutContext {

@@ -254,3 +254,56 @@ fn flex_wrap_line_of_zero_height_is_not_shifted_right() {
     assert_eq!(block_box(node(&root, 0)).border_box.x, 0.0);
     assert_eq!(block_box(node(&root, 1)).border_box.x, 0.0);
 }
+
+#[test]
+// Auto-width flex items must not stretch to the containing block during the
+// intrinsic sizing pass: otherwise a wrap container miscounts lines and grows
+// too tall even though the items fit on one line.
+fn flex_wrap_auto_width_items_do_not_stretch_intrinsic() {
+    let item_style = || {
+        let child = LayoutNode::new(Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(136.0)),
+                height: LengthOrAuto::Length(Length::Px(19.2)),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        LayoutNode::with_children(
+            Style {
+                size: SizeStyle {
+                    width: LengthOrAuto::Auto,
+                    height: LengthOrAuto::Auto,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            vec![child],
+        )
+    };
+
+    let children = (0..3).map(|_| item_style()).collect::<Vec<_>>();
+
+    let mut root = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flex,
+            },
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(800.0)),
+                height: LengthOrAuto::Auto,
+                ..Default::default()
+            },
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            ..Default::default()
+        },
+        children,
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // All three items fit on one line, so the container is one item tall.
+    assert_eq!(block_box(&root).border_box.height, 19.2);
+}

@@ -1600,3 +1600,75 @@ fn none_and_block_iterators_report_len_and_end_correctly() {
     assert_eq!(iter.len(), 0);
     assert!(iter.next().is_none());
 }
+
+#[test]
+fn inline_padding_does_not_inflate_line_height() {
+    let inline = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(20.0),
+            spacing: Spacing {
+                padding_top: Length::Px(5.0),
+                padding_bottom: Length::Px(5.0),
+                padding_left: Length::Px(4.0),
+                padding_right: Length::Px(4.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [fragment(30.0, 20.0)],
+    );
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: Length::Px(200.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [inline],
+    );
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    let inline_node = node(&root, 0);
+    let spans: Vec<BoxModel> = inline_node.layout_box.iter().collect();
+    assert!(!spans.is_empty());
+    assert_eq!(spans[0].content_box.height, 20.0);
+    assert!(spans[0].border_box.height > spans[0].content_box.height);
+    assert!(spans[0].border_box.x < spans[0].content_box.x);
+
+    let a = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            ..Default::default()
+        },
+        [fragment(10.0, 10.0)],
+    );
+    let b = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            ..Default::default()
+        },
+        [fragment(10.0, 10.0)],
+    );
+    let mut root2 = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: Length::Px(200.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [a, b],
+    );
+    LayoutEngine::layout(&mut root2, 800.0, 600.0);
+    let xs: Vec<f32> = root2
+        .children
+        .iter()
+        .filter_map(|c| c.node())
+        .flat_map(|n| n.layout_box.iter())
+        .map(|bm| bm.content_box.x)
+        .collect();
+    for w in xs.windows(2) {
+        assert!(w[1] > w[0]);
+    }
+}
