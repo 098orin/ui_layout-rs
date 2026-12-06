@@ -180,9 +180,9 @@ impl std::ops::DerefMut for StyleMut<'_> {
 impl Drop for StyleMut<'_> {
     fn drop(&mut self) {
         if self.touched {
-            self.node.mark_style_dirty();
-            self.node.dirty = true;
-            self.node.cached_tree_flags.set(None);
+            // The version reaches this node's fold and every ancestor's, which
+            // is what makes the next pass recompute the affected boxes.
+            self.node.bump_style_version();
         }
     }
 }
