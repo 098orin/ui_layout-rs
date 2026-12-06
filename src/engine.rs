@@ -105,6 +105,10 @@ struct GridItemSlot {
     intrinsic_min_width: f32,
     intrinsic_width: f32,
     intrinsic_height: f32,
+    /// パス1（intrinsic 測定）で求めた content-box の min/max 幅（マージン抜き）。
+    /// パス2（配置）で `intrinsic_widths_for_node` の再計算を避けるために再利用する。
+    intrinsic_min_content_width: f32,
+    intrinsic_max_content_width: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -1160,6 +1164,8 @@ impl LayoutEngine {
                 LayoutItem::Node(index) => {
                     let child = node.children[index].node().unwrap();
                     let widths = self.intrinsic_widths_for_node(child, &measure_ctx);
+                    slot.intrinsic_min_content_width = widths.min;
+                    slot.intrinsic_max_content_width = widths.max;
                     (widths.min + margin_width, widths.max + margin_width)
                 }
                 _ => (width + margin_width, width + margin_width),
@@ -1681,11 +1687,11 @@ impl LayoutEngine {
                         Some(if justify_stretches {
                             area_width
                         } else {
-                            let mut intrinsic_ctx = (*base_ctx).clone();
-                            intrinsic_ctx.containing_block_width = Some(area_width);
-                            intrinsic_ctx.available_width = Some(area_width);
-                            let intrinsic = self.intrinsic_widths_for_node(child, &intrinsic_ctx);
-                            intrinsic.max.min(intrinsic.min.max(area_width))
+                            // パス1の intrinsic 測定結果を再利用し、
+                            // intrinsic_widths_for_node の再計算を避ける。
+                            let intrinsic_min = slot.intrinsic_min_content_width;
+                            let intrinsic_max = slot.intrinsic_max_content_width;
+                            intrinsic_max.min(intrinsic_min.max(area_width))
                         })
                     } else {
                         None
@@ -3412,6 +3418,7 @@ impl LayoutEngine {
         );
         if flex_items.is_empty() {
             node.items_buf = flex_items;
+            node.items_buf_ready.set(true);
             return (0.0, 0.0);
         }
 
@@ -3466,6 +3473,7 @@ impl LayoutEngine {
             }
             restore_scratch(&self.flex_states, states);
             node.items_buf = flex_items;
+            node.items_buf_ready.set(true);
             return res;
         }
 
@@ -3544,18 +3552,21 @@ impl LayoutEngine {
         restore_scratch(&self.flex_line_ranges, line_ranges);
         restore_scratch(&self.flex_states, states);
         node.items_buf = flex_items;
+        node.items_buf_ready.set(true);
         (max_main, total_cross)
     }
 
     /// Records the sizing pass's resolved items and lines so the positioning
     /// pass can reuse them.
     fn store_flex_plan(&self, states: &[FlexItemState], lines: &[FlexLinePlan]) {
-        let mut plan_states = take_scratch(&self.flex_plan_states);
+        // Stored in place: `restore_scratch` clears what it is given, so
+        // round-tripping the plan through it would leave an empty plan behind.
+        let mut plan_states = self.flex_plan_states.borrow_mut();
+        plan_states.clear();
         plan_states.extend_from_slice(states);
-        let mut plan_lines = take_scratch(&self.flex_plan_lines);
+        let mut plan_lines = self.flex_plan_lines.borrow_mut();
+        plan_lines.clear();
         plan_lines.extend_from_slice(lines);
-        restore_scratch(&self.flex_plan_states, plan_states);
-        restore_scratch(&self.flex_plan_lines, plan_lines);
         self.flex_plan_ready.set(true);
     }
 
@@ -4103,11 +4114,15 @@ impl LayoutEngine {
             .max(0.0);
 
         let mut items = std::mem::take(&mut node.items_buf);
-        items.clear();
-        items.extend(
-            LayoutItems::new(&node.children)
-                .filter(|item| item_participates_in_normal_flow(&node.children, item)),
-        );
+        // The sizing pass that just ran already collected the participating
+        // children; walking every child again only repeats that check.
+        if !node.items_buf_ready.replace(false) {
+            items.clear();
+            items.extend(
+                LayoutItems::new(&node.children)
+                    .filter(|item| item_participates_in_normal_flow(&node.children, item)),
+            );
+        }
 
         if items.is_empty() {
             node.items_buf = items;
@@ -4119,8 +4134,10 @@ impl LayoutEngine {
         // The sizing pass records the resolved item margins and the single
         // line's main total for no-wrap containers, so positioning reuses them
         // instead of re-resolving margins and rescanning the children.
-        let plan_states = take_scratch(&self.flex_plan_states);
-        let plan_lines = take_scratch(&self.flex_plan_lines);
+        // Moved, not taken through `take_scratch`: the plan has to survive the
+        // gap between the sizing pass that wrote it and this pass.
+        let plan_states = std::mem::take(&mut *self.flex_plan_states.borrow_mut());
+        let plan_lines = std::mem::take(&mut *self.flex_plan_lines.borrow_mut());
         let plan_ready = self.flex_plan_ready.replace(false);
         let plan_ok = plan_ready && plan_states.len() == items.len() && !plan_lines.is_empty();
 
@@ -4507,13 +4524,17 @@ impl LayoutEngine {
                     let ctx = base_ctx_for_children;
                     let node = node.children.get_mut(index).unwrap().node_mut().unwrap();
 
-                    let padding = self.resolve_padding(node, ctx);
+                    // One memoized resolution serves padding, border and
+                    // margin; asking for each separately would rebuild and
+                    // compare the same key three times per item.
+                    let spacing = self.resolve_spacing(node, ctx);
+                    let padding = spacing.padding;
                     state.main_padding = axis.edge_main(&padding);
 
-                    let border = self.resolve_border(node, ctx);
+                    let border = spacing.border;
                     state.main_border = axis.edge_main(&border);
 
-                    let margin = self.resolve_margin(node, ctx).unwrap_or_default();
+                    let margin = spacing.margin.unwrap_or_default();
                     state.main_margin = axis.edge_main(&margin);
                     let (main_start_auto, main_end_auto) = match axis {
                         Axis::Horizontal => (
@@ -4833,9 +4854,14 @@ impl LayoutEngine {
         // stretching would not apply. When cross_stretch is 0 (e.g.
         // align-content: Start), children can safely reuse their cached
         // layout boxes.
+        // Only this line's items need it: walking every child of the container
+        // would repeat the same scan once per line, which is quadratic for a
+        // wrapped container.
         if !intrinsic_pass && cross_stretch > EPSILON {
-            for child in &mut node.children {
-                if let LayoutChild::Node(child_node) = child {
+            for item in flex_items {
+                if let LayoutItem::Node(index) = *item
+                    && let LayoutChild::Node(child_node) = &mut node.children[index]
+                {
                     child_node.layout_box_cache[false as usize] = None;
                 }
             }
@@ -5776,6 +5802,8 @@ fn build_grid_slots(
             intrinsic_min_width: 0.0,
             intrinsic_width: 0.0,
             intrinsic_height: 0.0,
+            intrinsic_min_content_width: 0.0,
+            intrinsic_max_content_width: 0.0,
         });
     }
     slots
