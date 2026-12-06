@@ -1,7 +1,6 @@
 use crate::{
     CustomChild, Edge, EdgeOption, LayoutBox, LayoutChild, LayoutItem, LineContext, Style,
 };
-use crate::cache::TreeFlags;
 
 /// Per-pass layout cache.
 ///
@@ -34,12 +33,12 @@ pub(crate) enum RestoreEntry {
 
 /// Key identifying the inputs a node's spacing was resolved against.
 ///
-/// Resolving spacing depends only on the node's own style (covered by
-/// `style_hash`), on the containing block width used for percentages, and on
-/// the viewport used for `vw`/`vh`.
+/// Resolving spacing depends only on the node's own style, on the containing
+/// block width used for percentages, and on the viewport used for `vw`/`vh`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SpacingKey {
-    style_hash: u64,
+    /// The node's style version, so any style change re-resolves spacing.
+    version: u64,
     containing_width: Option<u32>,
     viewport_width: u32,
     viewport_height: u32,
@@ -48,13 +47,13 @@ pub(crate) struct SpacingKey {
 impl SpacingKey {
     #[inline]
     pub(crate) fn new(
-        style_hash: u64,
+        version: u64,
         containing_width: Option<f32>,
         viewport_width: f32,
         viewport_height: f32,
     ) -> Self {
         Self {
-            style_hash,
+            version,
             containing_width: containing_width.map(f32::to_bits),
             viewport_width: viewport_width.to_bits(),
             viewport_height: viewport_height.to_bits(),
@@ -83,10 +82,7 @@ pub struct LayoutNode {
     /// The node's computed style.
     ///
     /// Read it through [`LayoutNode::style`] and change it through
-    /// [`LayoutNode::style_mut`]. Keeping the field private is what lets the
-    /// engine notice a change: the mutation API invalidates the cached style
-    /// digest on drop, so a later layout pass recomputes exactly the nodes
-    /// whose style was touched.
+    /// [`LayoutNode::style_mut`].
     pub(crate) style: Style,
 
     pub children: Vec<LayoutChild>,
@@ -188,12 +184,12 @@ impl LayoutNode {
             layout_box: LayoutBox::default(),
             layout_box_cache: [None, None],
             items_buf: Vec::new(),
+            items_buf_ready: std::cell::Cell::new(false),
             flatten_restore: Vec::new(),
-            subtree_hash: 0,
             spacing_resolution: std::cell::Cell::new(None),
-            style_hash: None,
-            dirty: true,
-            cached_tree_flags: std::cell::Cell::new(None),
+            subtree_dirty: true,
+            version: 1,
+            subtree_version: 0,
         }
     }
 
@@ -211,18 +207,36 @@ impl LayoutNode {
             layout_box: LayoutBox::default(),
             layout_box_cache: [None, None],
             items_buf: Vec::new(),
+            items_buf_ready: std::cell::Cell::new(false),
             flatten_restore: Vec::new(),
-            subtree_hash: 0,
             spacing_resolution: std::cell::Cell::new(None),
-            style_hash: None,
-            dirty: true,
-            cached_tree_flags: std::cell::Cell::new(None),
+            subtree_dirty: true,
+            version: 1,
+            subtree_version: 0,
         }
     }
 
     /// Returns the node's style.
     pub fn style(&self) -> &Style {
         &self.style
+    }
+
+    /// Returns the version of the node's style.
+    ///
+    /// Changes whenever the style changes, which is what invalidates cached
+    /// boxes and memoized spacing above and below the node.
+    #[inline]
+    pub(crate) fn style_version(&self) -> u64 {
+        self.version
+    }
+
+    /// Records an engine-side rewrite of [`LayoutNode::style`].
+    ///
+    /// Call it only when a value actually changed: an unconditional bump would
+    /// leave the subtree permanently dirty and defeat the cache.
+    #[inline]
+    pub(crate) fn bump_style_version(&mut self) {
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Returns the node's style for mutation.
@@ -235,30 +249,5 @@ impl LayoutNode {
             node: self,
             touched: false,
         }
-    }
-
-    /// Returns the digest of the node's own style, re-hashing it only when it
-    /// changed since the last call.
-    pub(crate) fn cached_style_hash(&mut self) -> u64 {
-        let hash = self.current_style_hash();
-        self.style_hash = Some(hash);
-        hash
-    }
-
-    /// Returns the digest of the node's own style, hashing it only when the
-    /// cached digest is stale.
-    ///
-    /// The pass-start digest refresh leaves every node clean, so the fallback
-    /// only runs for a node the engine rewrote itself after that refresh.
-    pub(crate) fn current_style_hash(&self) -> u64 {
-        match self.style_hash {
-            Some(hash) => hash,
-            None => crate::cache::style_digest(&self.style),
-        }
-    }
-
-    /// Marks the cached style digest as stale.
-    pub(crate) fn mark_style_dirty(&mut self) {
-        self.style_hash = None;
     }
 }
