@@ -3817,10 +3817,11 @@ impl LayoutEngine {
             margin_end_resolved
         };
 
-        let child_main_size = axis.tuple_main((
+        let child_box_size = (
             child_node.layout_box.width_box(),
             child_node.layout_box.height_box(),
-        ));
+        );
+        let child_main_size = axis.tuple_main(child_box_size);
 
         if placement.reversed {
             placement.cursor_main -= margin_end;
@@ -3834,10 +3835,7 @@ impl LayoutEngine {
             Axis::Vertical => placement.content_box.y + placement.cursor_main,
         };
 
-        let child_cross_size = axis.tuple_cross((
-            child_node.layout_box.width_box(),
-            child_node.layout_box.height_box(),
-        ));
+        let child_cross_size = axis.tuple_cross(child_box_size);
         let available_cross = axis.rect_cross(&placement.content_box);
 
         let (margin_cross_start_auto, margin_cross_end_auto) = match state {
@@ -4178,41 +4176,40 @@ impl LayoutEngine {
             .unwrap_or(0.0)
             .max(0.0);
 
-        // Wrapped containers recompute their lines here; the sizing pass does
-        // not record a plan for them.
+        // Wrapped containers recompute their lines here. The plan the sizing
+        // pass keeps only describes the single line of a no-wrap container, so
+        // there is nothing to reuse for them.
         let mut lines: Vec<FlexLinePlan> = Vec::new();
-        {
-            let mut outer_main_sizes = take_scratch(&self.flex_outer_main_sizes);
-            outer_main_sizes.reserve(items.len());
-            for item in &items {
-                outer_main_sizes.push(self.flex_children_main_total(
-                    node,
-                    axis,
-                    ctx,
-                    std::slice::from_ref(item),
-                ));
-            }
-
-            let mut line_ranges = take_scratch(&self.flex_line_ranges);
-            collect_flex_line_ranges_into(
-                &outer_main_sizes,
-                gap,
-                Some(axis.rect_main(&content_box)),
-                node.style.flex_wrap,
-                &mut line_ranges,
-            );
-            lines.reserve(line_ranges.len());
-            for range in &line_ranges {
-                lines.push(FlexLinePlan {
-                    range: range.clone(),
-                    cross: self.flex_children_cross_max(node, axis, ctx, &items[range.clone()]),
-                    main_total: outer_main_sizes[range.clone()].iter().sum::<f32>()
-                        + gap * range.len().saturating_sub(1) as f32,
-                });
-            }
-            restore_scratch(&self.flex_line_ranges, line_ranges);
-            restore_scratch(&self.flex_outer_main_sizes, outer_main_sizes);
+        let mut outer_main_sizes = take_scratch(&self.flex_outer_main_sizes);
+        outer_main_sizes.reserve(items.len());
+        for item in &items {
+            outer_main_sizes.push(self.flex_children_main_total(
+                node,
+                axis,
+                ctx,
+                std::slice::from_ref(item),
+            ));
         }
+
+        let mut line_ranges = take_scratch(&self.flex_line_ranges);
+        collect_flex_line_ranges_into(
+            &outer_main_sizes,
+            gap,
+            Some(axis.rect_main(&content_box)),
+            node.style.flex_wrap,
+            &mut line_ranges,
+        );
+        lines.reserve(line_ranges.len());
+        for range in &line_ranges {
+            lines.push(FlexLinePlan {
+                range: range.clone(),
+                cross: self.flex_children_cross_max(node, axis, ctx, &items[range.clone()]),
+                main_total: outer_main_sizes[range.clone()].iter().sum::<f32>()
+                    + gap * range.len().saturating_sub(1) as f32,
+            });
+        }
+        restore_scratch(&self.flex_line_ranges, line_ranges);
+        restore_scratch(&self.flex_outer_main_sizes, outer_main_sizes);
         let cross_gaps_total = cross_gap * lines.len().saturating_sub(1) as f32;
         let mut line_cross_sizes = take_scratch(&self.flex_line_cross_sizes);
         line_cross_sizes.extend(lines.iter().map(|line| line.cross));
