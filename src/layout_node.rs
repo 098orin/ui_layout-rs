@@ -96,48 +96,59 @@ pub struct LayoutNode {
     /// Avoids per-layout-pass heap allocations by preserving capacity across calls.
     pub(crate) items_buf: Vec<LayoutItem>,
 
+    /// Whether [`items_buf`](Self::items_buf) holds the flex items of the
+    /// current pass.
+    ///
+    /// The flex sizing pass already collects the participating children; the
+    /// positioning pass that immediately follows reuses that list instead of
+    /// walking every child through the participation check again. Set by the
+    /// flex sizing pass only, and cleared when consumed, so every other user
+    /// of `items_buf` (block, flow, grid) keeps re-collecting as before.
+    pub(crate) items_buf_ready: std::cell::Cell<bool>,
+
     /// Scratch storage for restoring the original tree shape after the
     /// engine temporarily flattens `display: contents` nodes during layout.
     pub(crate) flatten_restore: Vec<RestoreEntry>,
 
-    /// Digest of this node's style and of its whole subtree, refreshed at the
-    /// start of every layout pass. A cached box is only reused when the digest
-    /// still matches, so style or subtree changes cannot hit stale entries.
-    pub(crate) subtree_hash: u64,
-
     /// Per-node memo for [`SpacingResolution`]. Invalidated through
-    /// [`SpacingKey`], which carries the style digest.
+    /// [`SpacingKey`], which carries the node's style version.
     pub(crate) spacing_resolution: std::cell::Cell<Option<SpacingResolution>>,
-
-    /// Digest of this node's style alone, remembered across layout passes.
-    ///
-    /// `None` means stale: the style was changed through
-    /// [`LayoutNode::style_mut`] since the digest was taken. A clean node skips
-    /// re-hashing its whole `Style` during the per-pass digest refresh, which
-    /// is most of the work when nothing was touched between passes.
-    pub(crate) style_hash: Option<u64>,
 
     /// Whether this node or its subtree changed since the last layout pass.
     ///
-    /// Set by [`StyleMut`] on drop when the style was touched, and by
-    /// [`LayoutNode::push_child`]/[`LayoutNode::pop_child`] when children
-    /// change. When `false` at pass start, `refresh_subtree_hash` skips
-    /// re-hashing this subtree and reuses the cached `subtree_hash` and
-    /// [`cached_tree_flags`].
-    pub(crate) dirty: bool,
+    /// Set by [`crate::cache::prepare_pass`] when the version fold no longer
+    /// matches the previous pass's. When `true`, the node's layout box cache
+    /// is skipped and the node is relaid out; the engine clears it again after
+    /// the node's box has been recomputed.
+    pub(crate) subtree_dirty: bool,
 
-    /// Cached [`TreeFlags`] from the last successful subtree hash refresh.
-    /// Only valid when `dirty` is `false`.
-    pub(crate) cached_tree_flags: std::cell::Cell<Option<TreeFlags>>,
+    /// Version of this node's own style.
+    ///
+    /// Bumped whenever the style changes, either through
+    /// [`LayoutNode::style_mut`] or through an engine-side rewrite. Ancestors
+    /// see the bump through [`subtree_version`](Self::subtree_version), so a
+    /// style change anywhere invalidates exactly the boxes that depended on it
+    /// without hashing anything.
+    pub(crate) version: u64,
+
+    /// Fold of this node's [`version`](Self::version) and its children's
+    /// folds, recomputed at the start of every pass.
+    ///
+    /// Comparing it against the previous pass's fold is what detects a change
+    /// to the node or to anything below it, including children replaced,
+    /// reordered, added or removed through the public
+    /// [`children`](Self::children) vector. When it differs, the node's cached
+    /// box is not reused.
+    pub(crate) subtree_version: u64,
 }
 
 /// Mutable access to a node's [`Style`], returned by
 /// [`LayoutNode::style_mut`].
 ///
 /// Dereferences to [`Style`], so properties are assigned as usual. Nothing has
-/// to be committed or notified afterwards: dropping the guard invalidates the
-/// node's cached style digest, and the next layout pass picks the new style up.
-/// A guard that was only read (or dropped untouched) leaves the cache intact.
+/// to be committed or notified afterwards: dropping the guard bumps the node's
+/// style version, and the next layout pass picks the new style up. A guard that
+/// was only read (or dropped untouched) leaves the cache intact.
 ///
 /// ```rust
 /// # use ui_layout::*;
