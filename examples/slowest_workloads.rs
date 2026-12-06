@@ -53,7 +53,10 @@ fn fit_nesting_tree(depth: usize, remaining: &mut usize) -> LayoutNode {
     let children_count = 4.min(*remaining);
     let mut children = Vec::with_capacity(children_count);
     for _ in 0..children_count {
-        children.push(LayoutChild::Node(Box::new(fit_nesting_tree(depth - 1, remaining))));
+        children.push(LayoutChild::Node(Box::new(fit_nesting_tree(
+            depth - 1,
+            remaining,
+        ))));
     }
     node.children = children;
     node
@@ -228,39 +231,72 @@ fn main() {
     {
         let mut remaining = 100_000usize;
         let mut root = LayoutNode::new(root_styles());
-        root.children = vec![LayoutChild::Node(Box::new(fit_nesting_tree(12, &mut remaining)))];
-        measure("fit_nesting (~100k nodes, deep+expand)", &mut root, 1000.0, 800.0);
+        root.children = vec![LayoutChild::Node(Box::new(fit_nesting_tree(
+            12,
+            &mut remaining,
+        )))];
+        measure(
+            "fit_nesting (~100k nodes, deep+expand)",
+            &mut root,
+            1000.0,
+            800.0,
+        );
     }
 
     // wide_no_wrap_simple_many (wide branch)
     {
         // fanout 10, depth 5 = ~111,111 nodes
         let mut root = wide_tree(10, 5);
-        measure("wide_no_wrap_simple_many (~111k nodes, wide)", &mut root, 1000.0, 800.0);
+        measure(
+            "wide_no_wrap_simple_many (~111k nodes, wide)",
+            &mut root,
+            1000.0,
+            800.0,
+        );
     }
 
     // flex_expand_weights (weighted flex)
     {
         let mut root = flex_weights_tree(15_000);
-        measure("flex_expand_weights (15k nodes, weighted flex)", &mut root, 1000.0, 800.0);
+        measure(
+            "flex_expand_weights (15k nodes, weighted flex)",
+            &mut root,
+            1000.0,
+            800.0,
+        );
     }
 
     // nested_vertical_stack (vertical stack)
     {
         let mut root = vertical_stack(10_000);
-        measure("nested_vertical_stack (10k nodes, vertical)", &mut root, 200.0, 800.0);
+        measure(
+            "nested_vertical_stack (10k nodes, vertical)",
+            &mut root,
+            200.0,
+            800.0,
+        );
     }
 
     // wide_wrapping
     {
         let mut root = wrapping_tree(10_000);
-        measure("wide_wrapping (10k nodes, wrapping)", &mut root, 100.0, 800.0);
+        measure(
+            "wide_wrapping (10k nodes, wrapping)",
+            &mut root,
+            100.0,
+            800.0,
+        );
     }
 
     // expand_with_max_constraint
     {
         let mut root = expand_max_constraint(3_000);
-        measure("expand_with_max_constraint (3k nodes, pct+max)", &mut root, 100.0, 800.0);
+        measure(
+            "expand_with_max_constraint (3k nodes, pct+max)",
+            &mut root,
+            100.0,
+            800.0,
+        );
     }
 
     println!();
