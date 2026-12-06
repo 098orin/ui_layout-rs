@@ -496,6 +496,8 @@ impl Axis {
 pub struct LayoutEngine {
     pub(crate) viewport_width: f32,
     pub(crate) viewport_height: f32,
+    /// Whether the tree contains a float. Keeps the common no-float case on
+    /// [`FloatSpaceState::empty`], which never allocates.
     pub(crate) has_floats: bool,
     /// Scratch buffer for flex item state, reused across layout passes to
     /// avoid per-flex-container heap allocations.
@@ -766,22 +768,18 @@ impl LayoutEngine {
             ..Default::default()
         };
 
-        // A cached box may only be reused while the node's style and subtree
-        // are unchanged, so the subtree digests are refreshed before every
-        // pass. Cached boxes themselves survive, which keeps repeated layouts
-        // of an unchanged tree cheap. The same walk reports what the
-        // whole-tree passes below have to do, so a tree with nothing
-        // positioned, floated or flattened skips all of them.
-        let flags = crate::cache::refresh_subtree_hash(root);
+        // One walk refreshes the dirty flags, flattens `display: contents`
+        // nodes and reports whether the whole-tree walks after layout have
+        // anything to do at all, which they usually do not.
+        let prep = crate::cache::prepare_pass(root);
 
-        if flags.has_contents {
-            flatten_display_contents(root);
-        }
-
+        // A cached box may only be reused while the containing block and
+        // viewport are unchanged, so cached boxes survive across passes and
+        // repeated layouts of an unchanged tree stay cheap.
         let engine = LayoutEngine {
             viewport_width: width,
             viewport_height: height,
-            has_floats: flags.has_floats,
+            has_floats: prep.has_floats,
             flex_states: RefCell::new(Vec::new()),
             flex_line_ranges: RefCell::new(Vec::new()),
             flex_resolved_lines: RefCell::new(Vec::new()),
@@ -809,8 +807,9 @@ impl LayoutEngine {
                 model.children_box.height += root_ctx.margin_end;
             }
         }
-        // Nothing moves when no node is offset from static flow.
-        if flags.needs_positioning {
+        // Every offset this walk applies comes from a non-`static` position,
+        // so a wholly static tree (the common case) needs no walk at all.
+        if prep.positioned {
             engine.apply_positioning(
                 root,
                 (0.0, 0.0),
@@ -823,7 +822,9 @@ impl LayoutEngine {
             );
         }
 
-        if flags.has_contents {
+        // Only a pass that lifted a `display: contents` node left a restore
+        // list behind.
+        if prep.flattened {
             restore_flattened_children(root);
         }
 
@@ -855,31 +856,40 @@ impl LayoutEngine {
         intrinsic_pass: bool,
     ) -> LineContext {
         // Check cache before hashing so leaf nodes and cold slots pay no key cost.
+        // A dirty node was touched since the last pass: skip the cache and
+        // recompute.
         let slot_index = intrinsic_pass as usize;
-        let key = crate::cache::make_layout_key(ctx, self, node.subtree_hash);
-        if let Some((cached_key, (cached_layout_box, cached_line_ctx))) =
-            &node.layout_box_cache[slot_index]
-        {
-            if *cached_key == key {
-                #[cfg(feature = "layout-bench")]
-                self.layout_metrics.count_cache_match();
+        let key = crate::cache::make_layout_key(ctx, self);
 
-                node.layout_box = cached_layout_box.clone();
-                return *cached_line_ctx;
+        if !node.subtree_dirty {
+            if let Some((cached_key, (cached_layout_box, cached_line_ctx))) =
+                &node.layout_box_cache[slot_index]
+            {
+                if *cached_key == key {
+                    #[cfg(feature = "layout-bench")]
+                    self.layout_metrics.count_cache_match();
+                    node.layout_box = cached_layout_box.clone();
+                    return *cached_line_ctx;
+                }
             }
         }
 
         #[cfg(feature = "layout-bench")]
         self.layout_metrics.count_cache_miss_match();
-
         #[cfg(feature = "layout-bench")]
         self.layout_metrics.count_layout_call();
 
         let out = self.layout_by_display(node, ctx, line_ctx, intrinsic_pass);
 
-        // 葉ノード（子を持たないノード）は同パス内でキャッシュ再参照されず、
-        // 2回目レイアウトもルートヒット到達 or 全再計算のためキャッシュ不要。
-        // 書き込みクローン（LayoutBox::clone）を葉で省略し初回コストを削減する。
+        // The subtree's version fold was already refreshed before layout ran,
+        // so a node that had to be laid out only needs the flag cleared: the
+        // next pass compares the same fold and reuses the box below.
+        node.subtree_dirty = false;
+
+        // Leaf nodes (those without children) are never re-referenced from the
+        // cache within the same pass, and a second layout either reaches the root
+        // hit or recomputes everything, so leaves need no cache entry. Skipping
+        // the write clone (LayoutBox::clone) for leaves reduces the initial cost.
         if !node.children.is_empty() {
             node.layout_box_cache[slot_index] = Some((key, (node.layout_box.clone(), out)));
         }
@@ -2463,7 +2473,13 @@ impl LayoutEngine {
         // machinery by treating them as inline flow-roots; boxes with a
         // different inner display (flex/grid) keep their layout mode and are
         // merely flagged shrink-to-fit.
-        child_node.style.size.auto_behavior = AutoSizeBehavior::ShrinkToFit;
+        // Only bump the style version when a value actually changes; an
+        // unconditional bump would keep the float's subtree permanently
+        // dirty, because this rewrite runs again on every pass.
+        if child_node.style.size.auto_behavior != AutoSizeBehavior::ShrinkToFit {
+            child_node.style.size.auto_behavior = AutoSizeBehavior::ShrinkToFit;
+            child_node.bump_style_version();
+        }
         if matches!(
             child_node.style.display.inner(),
             Some(InnerDisplay::Flow) | Some(InnerDisplay::FlowRoot)
@@ -2472,10 +2488,8 @@ impl LayoutEngine {
                 outer: OuterDisplay::Inline,
                 inner: InnerDisplay::FlowRoot,
             };
+            child_node.bump_style_version();
         }
-        // The engine rewrote this float's style after the pass-start digest
-        // refresh, so the cached digest is out of date.
-        child_node.mark_style_dirty();
 
         let child_margin = self.resolve_margin(child_node, ctx);
         let ml = child_margin.left.unwrap_or_default();
@@ -5333,7 +5347,7 @@ impl LayoutEngine {
     #[inline]
     fn resolve_spacing(&self, node: &LayoutNode, ctx: &InternalLayoutContext) -> SpacingResolution {
         let key = SpacingKey::new(
-            node.current_style_hash(),
+            node.style_version(),
             ctx.containing_block_width,
             self.viewport_width,
             self.viewport_height,
@@ -5491,65 +5505,6 @@ impl LayoutEngine {
 
 // ==========================================
 
-fn flatten_display_contents(node: &mut LayoutNode) {
-    use crate::RestoreEntry;
-
-    let mut has_contents_child = false;
-    for child in &mut node.children {
-        match child {
-            LayoutChild::Node(child) => {
-                flatten_display_contents(child);
-                has_contents_child |= child.style.display == Display::Contents;
-            }
-            LayoutChild::Custom(child) => {
-                has_contents_child |= child.style().display == Display::Contents;
-            }
-            LayoutChild::Fragment(_) => {}
-        }
-    }
-
-    if !has_contents_child {
-        // Keep this node's children as-is; deeper nodes were handled by the
-        // recursion above. Clears any stale entries from a previous pass.
-        node.flatten_restore.clear();
-        return;
-    }
-
-    let mut new_children = Vec::with_capacity(node.children.len());
-    let mut restore = Vec::with_capacity(node.children.len());
-
-    for child in std::mem::take(&mut node.children) {
-        match child {
-            LayoutChild::Node(mut child) => {
-                if child.style.display == Display::Contents {
-                    child.layout_box = LayoutBox::None;
-                    let child_count = child.children.len();
-                    new_children.append(&mut child.children);
-                    restore.push(RestoreEntry::Contents {
-                        shell: child,
-                        child_count,
-                    });
-                } else {
-                    new_children.push(LayoutChild::Node(child));
-                    restore.push(RestoreEntry::Direct);
-                }
-            }
-            LayoutChild::Custom(c) if c.style().display == Display::Contents => {
-                restore.push(RestoreEntry::CustomContents { shell: c });
-            }
-            other => {
-                new_children.push(other);
-                restore.push(RestoreEntry::Direct);
-            }
-        }
-    }
-
-    node.children = new_children;
-    node.flatten_restore = restore;
-}
-
-/// Restores the tree shape after a layout pass temporarily flattened
-/// `display: contents` nodes (see [`flatten_display_contents`]).
 fn restore_flattened_children(node: &mut LayoutNode) {
     use crate::RestoreEntry;
 
