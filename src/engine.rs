@@ -4444,17 +4444,34 @@ impl LayoutEngine {
                     } else {
                         containing_block
                     };
+                    // `left`/`top` place the *margin* box against the
+                    // containing block, so the border box starts one margin
+                    // further in. Resolving the margins needs a containing
+                    // block for their percentages, which is the same one the
+                    // offsets were resolved against.
+                    let margin = self
+                        .resolve_margin(
+                            node,
+                            &InternalLayoutContext {
+                                containing_block_width: Some(offset_basis.0),
+                                containing_block_height: Some(offset_basis.1),
+                                viewport_width: self.viewport_width,
+                                viewport_height: self.viewport_height,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap_or_default();
                     let target_x = if let Some(left) = left {
-                        target.x + left
+                        target.x + left + margin.left
                     } else if let Some(right) = right {
-                        target.right() - right - border_size.0
+                        target.right() - right - margin.right - border_size.0
                     } else {
                         parent_content_origin.0 + initial_border.x
                     };
                     let target_y = if let Some(top) = top {
-                        target.y + top
+                        target.y + top + margin.top
                     } else if let Some(bottom) = bottom {
-                        target.bottom() - bottom - border_size.1
+                        target.bottom() - bottom - margin.bottom - border_size.1
                     } else {
                         parent_content_origin.1 + initial_border.y
                     };
