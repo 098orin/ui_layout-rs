@@ -7,6 +7,39 @@ fn px(value: f32) -> LengthOrAuto {
     LengthOrAuto::Length(Length::Px(value))
 }
 
+#[test]
+fn changing_a_fragment_invalidates_ancestor_caches() {
+    let inner = LayoutNode::with_children(
+        Style {
+            line_height: Length::Px(20.0),
+            ..sized(Some(200.0), None)
+        },
+        [
+            ItemFragment::Fragment(Fragment {
+                width: 20.0,
+                height: 20.0,
+            }),
+            ItemFragment::Fragment(Fragment {
+                width: 120.0,
+                height: 20.0,
+            }),
+        ],
+    );
+    let mut root = LayoutNode::with_children(sized(Some(200.0), None), [inner]);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    let before = root.layout_box.height_box();
+    child_mut(&mut root, 0).children[0]
+        .fragment_mut()
+        .unwrap()
+        .node = ItemFragment::Fragment(Fragment {
+        width: 120.0,
+        height: 20.0,
+    });
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert!(root.layout_box.height_box() > before);
+}
+
 fn sized(width: Option<f32>, height: Option<f32>) -> Style {
     Style {
         size: SizeStyle {

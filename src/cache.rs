@@ -60,7 +60,17 @@ pub(crate) fn prepare_pass(node: &mut crate::LayoutNode) -> PassPrep {
                 has_contents_child |= child.style().display == crate::Display::Contents;
                 prep.has_floats |= child.style().float != crate::Float::None;
             }
-            crate::LayoutChild::Fragment(_) => {}
+            crate::LayoutChild::Fragment(fragment) => {
+                // Hash inputs only: placement is an output of layout.
+                match fragment.node {
+                    crate::ItemFragment::Fragment(size) => {
+                        fold = mix(fold, 0x4652_4147);
+                        fold = mix(fold, size.width.to_bits() as u64);
+                        fold = mix(fold, size.height.to_bits() as u64);
+                    }
+                    crate::ItemFragment::LineBreak => fold = mix(fold, 0x4252_4541_4b),
+                }
+            }
         }
     }
 

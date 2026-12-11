@@ -641,7 +641,7 @@ fn inline_content_resumes_full_width_below_the_float_bottom_edge() {
 
 #[test]
 fn percentage_width_float_resolves_against_container_width() {
-    let mut float = LayoutNode::new(Style {
+    let float = LayoutNode::new(Style {
         float: Float::Left,
         size: SizeStyle {
             width: Length::Percent(25.0).into(),
