@@ -11,6 +11,7 @@ const EPSILON: f32 = 0.001;
 const MAX_GRID_TRACKS: usize = 10_000;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 //=====================
@@ -498,6 +499,9 @@ impl Axis {
 }
 
 pub struct LayoutEngine {
+    /// Flex measurements for this invocation only. Final layout must still run:
+    /// these entries describe content sizes, not descendant placement.
+    flex_measurements: RefCell<HashMap<(usize, u64, u64), (f32, f32)>>,
     pub(crate) viewport_width: f32,
     pub(crate) viewport_height: f32,
     /// Whether the tree contains a float. Keeps the common no-float case on
@@ -781,6 +785,7 @@ impl LayoutEngine {
         // viewport are unchanged, so cached boxes survive across passes and
         // repeated layouts of an unchanged tree stay cheap.
         let engine = LayoutEngine {
+            flex_measurements: RefCell::new(HashMap::new()),
             viewport_width: width,
             viewport_height: height,
             has_floats: prep.has_floats,
@@ -4630,14 +4635,11 @@ impl LayoutEngine {
                             // This prevents nested growing flex items from collapsing below their
                             // content's required size.
                             if cbm.is_none() && node.style.item_style.flex_grow > 0.0 {
-                                let _ = self.layout_node(
+                                let content_size = self.measure_flex_content(
                                     node,
                                     &Self::indefinite_main_ctx(measured_ctx.clone(), axis),
-                                    EMPTY_LINE_CONTEXT,
-                                    true,
                                 );
-                                let content_main =
-                                    axis.rect_main(&layout_box_content_box(&node.layout_box));
+                                let content_main = axis.tuple_main(content_size);
                                 v.max(content_main)
                             } else {
                                 v
@@ -4658,13 +4660,11 @@ impl LayoutEngine {
 
                             match explicit {
                                 None => {
-                                    let _ = self.layout_node(
+                                    let content_size = self.measure_flex_content(
                                         node,
                                         &Self::indefinite_main_ctx(measured_ctx, axis),
-                                        EMPTY_LINE_CONTEXT,
-                                        true,
                                     );
-                                    axis.rect_main(&layout_box_content_box(&node.layout_box))
+                                    axis.tuple_main(content_size)
                                 }
                                 Some(v) => v,
                             }
@@ -4742,6 +4742,30 @@ impl LayoutEngine {
                 ..ctx
             },
         }
+    }
+
+    fn measure_flex_content(
+        &self,
+        node: &mut LayoutNode,
+        ctx: &InternalLayoutContext,
+    ) -> (f32, f32) {
+        // A leaf has no recursive work to save; avoid a map lookup/allocation.
+        if node.children.is_empty() {
+            let _ = self.layout_node(node, ctx, EMPTY_LINE_CONTEXT, true);
+            return layout_box_content_box(&node.layout_box).size();
+        }
+        let key = (
+            node as *const LayoutNode as usize,
+            crate::cache::make_layout_key(ctx, self),
+            node.style_version(),
+        );
+        if let Some(size) = self.flex_measurements.borrow().get(&key).copied() {
+            return size;
+        }
+        let _ = self.layout_node(node, ctx, EMPTY_LINE_CONTEXT, true);
+        let size = layout_box_content_box(&node.layout_box).size();
+        self.flex_measurements.borrow_mut().insert(key, size);
+        size
     }
 
     fn flex_grow_redistribution(
