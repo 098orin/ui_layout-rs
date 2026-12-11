@@ -8,6 +8,31 @@ fn px(value: f32) -> LengthOrAuto {
 }
 
 #[test]
+fn viewport_height_change_updates_percentage_height() {
+    let make_root = || {
+        LayoutNode::with_children(
+            Style {
+                size: SizeStyle {
+                    width: px(200.0),
+                    height: Length::Percent(50.0).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            [LayoutNode::new(sized(Some(10.0), Some(10.0)))],
+        )
+    };
+    let mut root = make_root();
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(root.layout_box.height_box(), 300.0);
+    LayoutEngine::layout(&mut root, 800.0, 400.0);
+    let mut fresh = make_root();
+    LayoutEngine::layout(&mut fresh, 800.0, 400.0);
+    assert_eq!(fresh.layout_box.height_box(), 200.0);
+    assert_eq!(root.layout_box.height_box(), fresh.layout_box.height_box());
+}
+
+#[test]
 fn changing_a_fragment_invalidates_ancestor_caches() {
     let inner = LayoutNode::with_children(
         Style {
