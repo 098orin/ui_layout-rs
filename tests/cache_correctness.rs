@@ -7,6 +7,64 @@ fn px(value: f32) -> LengthOrAuto {
     LengthOrAuto::Length(Length::Px(value))
 }
 
+#[test]
+fn viewport_height_change_updates_percentage_height() {
+    let make_root = || {
+        LayoutNode::with_children(
+            Style {
+                size: SizeStyle {
+                    width: px(200.0),
+                    height: Length::Percent(50.0).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            [LayoutNode::new(sized(Some(10.0), Some(10.0)))],
+        )
+    };
+    let mut root = make_root();
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(root.layout_box.height_box(), 300.0);
+    LayoutEngine::layout(&mut root, 800.0, 400.0);
+    let mut fresh = make_root();
+    LayoutEngine::layout(&mut fresh, 800.0, 400.0);
+    assert_eq!(fresh.layout_box.height_box(), 200.0);
+    assert_eq!(root.layout_box.height_box(), fresh.layout_box.height_box());
+}
+
+#[test]
+fn changing_a_fragment_invalidates_ancestor_caches() {
+    let inner = LayoutNode::with_children(
+        Style {
+            line_height: Length::Px(20.0),
+            ..sized(Some(200.0), None)
+        },
+        [
+            ItemFragment::Fragment(Fragment {
+                width: 20.0,
+                height: 20.0,
+            }),
+            ItemFragment::Fragment(Fragment {
+                width: 120.0,
+                height: 20.0,
+            }),
+        ],
+    );
+    let mut root = LayoutNode::with_children(sized(Some(200.0), None), [inner]);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    let before = root.layout_box.height_box();
+    child_mut(&mut root, 0).children[0]
+        .fragment_mut()
+        .unwrap()
+        .node = ItemFragment::Fragment(Fragment {
+        width: 120.0,
+        height: 20.0,
+    });
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert!(root.layout_box.height_box() > before);
+}
+
 fn sized(width: Option<f32>, height: Option<f32>) -> Style {
     Style {
         size: SizeStyle {

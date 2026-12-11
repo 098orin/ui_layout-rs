@@ -48,6 +48,19 @@ and this project loosely follows Semantic Versioning.
 
 ### Fixed
 
+* Fragment changes now invalidate cached layouts of their ancestors. The
+  subtree version fold includes fragment width, height, order and explicit
+  line breaks, while excluding computed placement. Previously, changing a
+  fragment's width could leave wrapping and ancestor heights unchanged on
+  the next layout call. A regression test in `tests/cache_correctness.rs`
+  exercises a nested fragment edit after a cached pass.
+* Layout cache inputs are mixed sequentially instead of XORed together before
+  a single multiplication. Equal values in different fields no longer cancel
+  each other out, and optional dimensions distinguish `None` from
+  `Some(0.0)`. Previously, changing only the viewport height from 600 to 400
+  could leave a root with `height: 50%` at 300 instead of updating it to 200,
+  because containing-block height and viewport height cancelled each other
+  in the key. A regression test compares the resized tree with a fresh one.
 * `flex-basis: auto` with `width: auto` on a flex item was measured against the
   containing block's full main size, stretching it to the container width
   instead of deriving it from the item's content. The item is now measured
@@ -71,6 +84,27 @@ and this project loosely follows Semantic Versioning.
 
 ### Performance
 
+* Deeply nested flex layouts reuse intrinsic content-size measurements within
+  one `LayoutEngine::layout` invocation. A temporary map stores content width
+  and height by node identity, layout context key and style version, avoiding
+  repeated subtree measurement as intrinsic and assigned-size contexts
+  alternate. This applies to automatic flex bases and growing items measured
+  against an indefinite main axis. Final descendant placement still runs
+  normally; leaves bypass the map because they have no recursive work to
+  save. The map requires additional memory for distinct non-leaf measurement
+  contexts and is discarded at the end of the invocation; the public API is
+  unchanged.
+  Local release benchmarks observed the flex-chain first layout dropping
+  from about 1.9s to 112us with `layout-bench` enabled, with layout calls
+  reduced from 22,020,104 to 173. The roughly 100k-node deep-flex workload
+  dropped from about 1.0-1.1s to 282-284ms across three final runs, and the
+  7k-node mixed layout dropped from about 72-77ms to 8.1ms. These are local
+  observations, not statistical performance guarantees.
+  Validation includes `cargo test --all-features --quiet`, a new regression
+  test covering 32 nested flex trees across viewport and style changes, and
+  a temporary differential harness whose full-node geometry snapshots for
+  64 generated trees matched the pre-optimization implementation. The
+  differential harness and snapshot files were removed after verification.
 * The whole-tree passes after sizing are skipped when they have nothing to do.
   The digest walk (which already visits every node) now also collects whether
   any node is positioned, whether floats are involved and whether

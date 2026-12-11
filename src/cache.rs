@@ -60,7 +60,17 @@ pub(crate) fn prepare_pass(node: &mut crate::LayoutNode) -> PassPrep {
                 has_contents_child |= child.style().display == crate::Display::Contents;
                 prep.has_floats |= child.style().float != crate::Float::None;
             }
-            crate::LayoutChild::Fragment(_) => {}
+            crate::LayoutChild::Fragment(fragment) => {
+                // Hash inputs only: placement is an output of layout.
+                match fragment.node {
+                    crate::ItemFragment::Fragment(size) => {
+                        fold = mix(fold, 0x4652_4147);
+                        fold = mix(fold, size.width.to_bits() as u64);
+                        fold = mix(fold, size.height.to_bits() as u64);
+                    }
+                    crate::ItemFragment::LineBreak => fold = mix(fold, 0x4252_4541_4b),
+                }
+            }
         }
     }
 
@@ -128,29 +138,36 @@ fn mix(fold: u64, value: u64) -> u64 {
     (fold.rotate_left(5) ^ value).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95)
 }
 
+// Preserve the distinction between an indefinite size and a definite zero.
+fn optional_length_bits(value: Option<f32>) -> u64 {
+    value.map_or(0, |value| (1_u64 << 32) | u64::from(value.to_bits()))
+}
+
 pub(crate) fn make_layout_key(
     ctx: &crate::engine::InternalLayoutContext,
     engine: &crate::LayoutEngine,
 ) -> u64 {
     let mut key: u64 = 0xcbf29ce484222325;
 
-    key ^= ctx.containing_block_width.map_or(0, f32::to_bits) as u64;
-    key ^= ctx.containing_block_height.map_or(0, f32::to_bits) as u64;
-    key ^= ctx.available_width.map_or(0, f32::to_bits) as u64;
+    // Mix each field before adding the next so equal inputs do not cancel
+    // and swapping dimensions does not produce the same key.
+    key = mix(key, optional_length_bits(ctx.containing_block_width));
+    key = mix(key, optional_length_bits(ctx.containing_block_height));
+    key = mix(key, optional_length_bits(ctx.available_width));
     // A border-box size assigned by the parent (flex sizing, stretch) is not
     // implied by the containing block, so it invalidates on its own.
-    key ^= ctx.parent_assigned_border_width.map_or(0, f32::to_bits) as u64;
-    key ^= ctx.parent_assigned_border_height.map_or(0, f32::to_bits) as u64;
+    key = mix(key, optional_length_bits(ctx.parent_assigned_border_width));
+    key = mix(key, optional_length_bits(ctx.parent_assigned_border_height));
     // Inline placement starts the box at the line's position, and the cached
     // box carries absolute coordinates.
-    key ^= ctx.start_pos.0.to_bits() as u64;
-    key ^= ctx.start_pos.1.to_bits() as u64;
+    key = mix(key, ctx.start_pos.0.to_bits() as u64);
+    key = mix(key, ctx.start_pos.1.to_bits() as u64);
     // Float-aware wrapping depends on the obstacle rectangles, which are not
     // part of the key; a box laid out beside floats is not reused for another
     // context.
-    key ^= ctx.space.is_some() as u64;
-    key ^= engine.viewport_width.to_bits() as u64;
-    key ^= engine.viewport_height.to_bits() as u64;
+    key = mix(key, ctx.space.is_some() as u64);
+    key = mix(key, engine.viewport_width.to_bits() as u64);
+    key = mix(key, engine.viewport_height.to_bits() as u64);
     key = key.wrapping_mul(0x9E3779B97F4A7C15);
 
     key
