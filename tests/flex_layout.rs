@@ -1075,6 +1075,57 @@ fn flex_justify_content_end() {
     assert_eq!(block_box(node(&root, 1)).border_box.x, 240.0);
 }
 
+#[test]
+fn flex_justify_content_center_with_gap_centers_items() {
+    // Four auto-width items each wrap a 50px child, so their intrinsic width
+    // is 50px. Together with a 20px gap they need 4 * 50 + 3 * 20 = 260px.
+    // Centering them in 300px leaves 20px on each side. Counting the gaps
+    // twice used to move the first item to -10px.
+    let children: Vec<LayoutNode> = (0..4)
+        .map(|_| {
+            LayoutNode::with_children(
+                Style {
+                    size: SizeStyle {
+                        height: LengthOrAuto::Length(Length::Px(30.0)),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                [new_child(30.0, 50.0)],
+            )
+        })
+        .collect();
+
+    let mut root = LayoutNode::with_children(
+        Style {
+            display: Display::OutsideInner {
+                outer: OuterDisplay::Block,
+                inner: InnerDisplay::Flex,
+            },
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(300.0)),
+                height: LengthOrAuto::Length(Length::Px(50.0)),
+                ..Default::default()
+            },
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::Center,
+            column_gap: LengthOrAuto::Length(Length::Px(20.0)),
+            ..Default::default()
+        },
+        children,
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    let xs: Vec<f32> = (0..4)
+        .map(|i| block_box(node(&root, i)).border_box.x)
+        .collect();
+    assert!(approx_eq(xs[0], 20.0), "first item x = {}", xs[0]);
+    assert!(approx_eq(xs[1], 90.0), "second item x = {}", xs[1]);
+    assert!(approx_eq(xs[2], 160.0), "third item x = {}", xs[2]);
+    assert!(approx_eq(xs[3], 230.0), "fourth item x = {}", xs[3]);
+}
+
 // --- AlignItems variants ---
 
 #[test]

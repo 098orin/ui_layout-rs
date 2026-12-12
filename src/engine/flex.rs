@@ -1059,10 +1059,14 @@ impl LayoutEngine {
 
         if node.style.flex_wrap == FlexWrap::NoWrap {
             let line_cross = axis.rect_cross(&content_box);
+            // `FlexLinePlan::main_total` already includes the gaps between
+            // items, so the fallback must include them too: positioning
+            // consumes one total and must not count the gaps twice.
             let children_main_total = if plan_ok {
                 plan_lines[0].main_total
             } else {
                 self.flex_children_main_total(node, axis, ctx, &items)
+                    + gap * items.len().saturating_sub(1) as f32
             };
             let line_states = plan_ok.then(|| plan_states.as_slice());
             self.position_flex_line(
@@ -1214,8 +1218,11 @@ impl LayoutEngine {
             },
         };
 
-        let gaps_total = gap * line_items.len().saturating_sub(1) as f32;
-        let remaining_space = axis.rect_main(&line_box) - children_main_total - gaps_total;
+        // `children_main_total` is the sum of the items' outer main sizes and
+        // the gaps between them, so do not subtract the gaps again. Doing so
+        // made every `justify-content` offset start half the total gap width
+        // too early, shifting centered flex items to the left.
+        let remaining_space = axis.rect_main(&line_box) - children_main_total;
         let auto_margin_count = match states {
             Some(states) => states
                 .iter()
