@@ -235,9 +235,25 @@ impl LayoutEngine {
             border,
         ));
 
+        // Compute justify-content offset/gap for grid tracks along the inline axis.
+        let content_width = content_width_opt
+            .or(ctx.containing_block_width)
+            .unwrap_or(children_width);
+        let remaining = (content_width - children_width).max(0.0);
+        let (justify_offset, justify_gap) =
+            resolve_justify_content(node.style.justify_content, remaining, column_count);
+
         if !intrinsic_pass {
             self.place_grid_items(
-                node, &slots, &columns, &rows, column_gap, row_gap, &base_ctx,
+                node,
+                &slots,
+                &columns,
+                &rows,
+                column_gap,
+                row_gap,
+                justify_offset,
+                justify_gap,
+                &base_ctx,
             );
         }
 
@@ -317,15 +333,21 @@ impl LayoutEngine {
         rows: &[f32],
         column_gap: f32,
         row_gap: f32,
+        justify_offset: f32,
+        justify_gap: f32,
         base_ctx: &InternalLayoutContext,
     ) {
         for slot in slots {
-            let x = columns[..slot.column].iter().sum::<f32>() + column_gap * slot.column as f32;
+            let mut x = justify_offset;
+            for col_idx in 0..slot.column {
+                x += columns[col_idx] + column_gap + justify_gap;
+            }
             let y = rows[..slot.row].iter().sum::<f32>() + row_gap * slot.row as f32;
             let width = columns[slot.column..slot.column + slot.column_span]
                 .iter()
                 .sum::<f32>()
-                + column_gap * slot.column_span.saturating_sub(1) as f32;
+                + column_gap * slot.column_span.saturating_sub(1) as f32
+                + justify_gap * slot.column_span.saturating_sub(1) as f32;
             let height = rows[slot.row..slot.row + slot.row_span].iter().sum::<f32>()
                 + row_gap * slot.row_span.saturating_sub(1) as f32;
 

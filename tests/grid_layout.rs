@@ -791,3 +791,140 @@ fn item_margins_size_auto_tracks_and_offset_placement() {
         "an auto row includes the item's vertical margins"
     );
 }
+
+#[test]
+fn justify_content_start_keeps_tracks_at_container_start() {
+    let mut style = grid_container(
+        400.0,
+        vec![
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+        ],
+    );
+    style.justify_content = JustifyContent::Start;
+    let mut root = LayoutNode::with_children(
+        style,
+        [new_child_auto(20.0), new_child_auto(20.0)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    assert_eq!(block_box(node(&root, 0)).border_box.x, 0.0);
+    assert_eq!(block_box(node(&root, 1)).border_box.x, 100.0);
+}
+
+#[test]
+fn justify_content_center_centers_tracks_in_container() {
+    let mut style = grid_container(
+        400.0,
+        vec![
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+        ],
+    );
+    style.justify_content = JustifyContent::Center;
+    let mut root = LayoutNode::with_children(
+        style,
+        [new_child_auto(20.0), new_child_auto(20.0)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // Tracks total width = 150px, remaining = 250px, center offset = 125px
+    assert!((block_box(node(&root, 0)).border_box.x - 125.0).abs() < 0.01);
+    assert!((block_box(node(&root, 1)).border_box.x - 225.0).abs() < 0.01);
+}
+
+#[test]
+fn justify_content_end_puts_tracks_at_container_end() {
+    let mut style = grid_container(
+        400.0,
+        vec![
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+        ],
+    );
+    style.justify_content = JustifyContent::End;
+    let mut root = LayoutNode::with_children(
+        style,
+        [new_child_auto(20.0), new_child_auto(20.0)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // Tracks total width = 150px, remaining = 250px, end offset = 250px
+    assert!((block_box(node(&root, 0)).border_box.x - 250.0).abs() < 0.01);
+    assert!((block_box(node(&root, 1)).border_box.x - 350.0).abs() < 0.01);
+}
+
+#[test]
+fn justify_content_space_between_distributes_space_between_tracks() {
+    let mut style = grid_container(
+        400.0,
+        vec![
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+        ],
+    );
+    style.justify_content = JustifyContent::SpaceBetween;
+    let mut root = LayoutNode::with_children(
+        style,
+        [
+            new_child_auto(20.0),
+            new_child_auto(20.0),
+            new_child_auto(20.0),
+        ],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // Tracks total = 200px, remaining = 200px, gap = 200 / (3-1) = 100px
+    assert!((block_box(node(&root, 0)).border_box.x - 0.0).abs() < 0.01);
+    assert!((block_box(node(&root, 1)).border_box.x - 200.0).abs() < 0.01);
+    assert!((block_box(node(&root, 2)).border_box.x - 350.0).abs() < 0.01);
+}
+
+#[test]
+fn justify_content_space_around_distributes_space_around_tracks() {
+    let mut style = grid_container(
+        400.0,
+        vec![
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+        ],
+    );
+    style.justify_content = JustifyContent::SpaceAround;
+    let mut root = LayoutNode::with_children(
+        style,
+        [new_child_auto(20.0), new_child_auto(20.0)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // Tracks total = 150px, remaining = 250px, gap = 125px, offset = 62.5px
+    assert!((block_box(node(&root, 0)).border_box.x - 62.5).abs() < 0.01);
+    assert!((block_box(node(&root, 1)).border_box.x - 287.5).abs() < 0.01);
+}
+
+#[test]
+fn justify_content_space_evenly_distributes_space_evenly() {
+    let mut style = grid_container(
+        400.0,
+        vec![
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(100.0))),
+            GridTrack::Breadth(LengthOrAuto::Length(Length::Px(50.0))),
+        ],
+    );
+    style.justify_content = JustifyContent::SpaceEvenly;
+    let mut root = LayoutNode::with_children(
+        style,
+        [new_child_auto(20.0), new_child_auto(20.0)],
+    );
+
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+
+    // Tracks total = 150px, remaining = 250px, gap = 250/3 ≈ 83.33px
+    assert!((block_box(node(&root, 0)).border_box.x - 83.3333).abs() < 0.01);
+    assert!((block_box(node(&root, 1)).border_box.x - 266.6667).abs() < 0.01);
+}
