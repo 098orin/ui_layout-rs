@@ -162,7 +162,7 @@ fn inline_text_wraps_across_lines() {
     let mut root = LayoutNode::with_children(Style::default(), [block]);
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
-    assert_eq!(block_box(node(&root, 0)).content_box.height, 60.0);
+    assert_eq!(block_box(&root).content_box.height, 60.0);
 
     let inline_node = node(node(&root, 0), 0);
     let boxes: Vec<BoxModel> = inline_node.layout_box.iter().collect();
@@ -1671,4 +1671,102 @@ fn inline_padding_does_not_inflate_line_height() {
     for w in xs.windows(2) {
         assert!(w[1] > w[0]);
     }
+}
+
+#[test]
+fn inline_box_height_uses_font_size_not_line_height() {
+    let inline = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(32.0),
+            font_size: 16.0,
+            ..Default::default()
+        },
+        [fragment(30.0, 12.0)],
+    );
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: Length::Px(200.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [inline],
+    );
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    let inline_node = node(&root, 0);
+    let bm = inline_node.layout_box.iter().next().unwrap();
+    assert_eq!(bm.border_box.height, 16.0);
+    assert_eq!(block_box(&root).content_box.height, 32.0);
+}
+
+#[test]
+fn two_inline_boxes_same_line_both_use_font_size() {
+    let a = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(32.0),
+            font_size: 16.0,
+            ..Default::default()
+        },
+        [fragment(30.0, 12.0)],
+    );
+    let b = LayoutNode::with_children(
+        Style {
+            display: Display::parse("inline").unwrap(),
+            line_height: Length::Px(32.0),
+            font_size: 16.0,
+            ..Default::default()
+        },
+        [fragment(20.0, 12.0)],
+    );
+    let mut root = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: Length::Px(200.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [a, b],
+    );
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    for n in root.children.iter().filter_map(|c| c.node()) {
+        let bm = n.layout_box.iter().next().unwrap();
+        assert_eq!(bm.border_box.height, 16.0);
+    }
+    assert_eq!(block_box(&root).content_box.height, 32.0);
+}
+
+#[test]
+fn inline_wrap_line_height_unchanged() {
+    let block = LayoutNode::with_children(
+        Style {
+            size: SizeStyle {
+                width: LengthOrAuto::Length(Length::Px(100.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        [LayoutNode::with_children(
+            Style {
+                display: Display::parse("inline").unwrap(),
+                line_height: Length::Px(20.0),
+                font_size: 12.0,
+                ..Default::default()
+            },
+            [
+                fragment(28.0, 12.0),
+                fragment(14.0, 12.0),
+                fragment(7.0, 12.0),
+                fragment(49.0, 12.0),
+                fragment(77.0, 12.0),
+                fragment(56.0, 12.0),
+            ],
+        )],
+    );
+    let mut root = LayoutNode::with_children(Style::default(), [block]);
+    LayoutEngine::layout(&mut root, 800.0, 600.0);
+    assert_eq!(block_box(&root).content_box.height, 60.0);
 }

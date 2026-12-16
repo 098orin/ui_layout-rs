@@ -802,10 +802,7 @@ fn justify_content_start_keeps_tracks_at_container_start() {
         ],
     );
     style.justify_content = JustifyContent::Start;
-    let mut root = LayoutNode::with_children(
-        style,
-        [new_child_auto(20.0), new_child_auto(20.0)],
-    );
+    let mut root = LayoutNode::with_children(style, [new_child_auto(20.0), new_child_auto(20.0)]);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
@@ -823,10 +820,7 @@ fn justify_content_center_centers_tracks_in_container() {
         ],
     );
     style.justify_content = JustifyContent::Center;
-    let mut root = LayoutNode::with_children(
-        style,
-        [new_child_auto(20.0), new_child_auto(20.0)],
-    );
+    let mut root = LayoutNode::with_children(style, [new_child_auto(20.0), new_child_auto(20.0)]);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
@@ -845,10 +839,7 @@ fn justify_content_end_puts_tracks_at_container_end() {
         ],
     );
     style.justify_content = JustifyContent::End;
-    let mut root = LayoutNode::with_children(
-        style,
-        [new_child_auto(20.0), new_child_auto(20.0)],
-    );
+    let mut root = LayoutNode::with_children(style, [new_child_auto(20.0), new_child_auto(20.0)]);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
@@ -895,10 +886,7 @@ fn justify_content_space_around_distributes_space_around_tracks() {
         ],
     );
     style.justify_content = JustifyContent::SpaceAround;
-    let mut root = LayoutNode::with_children(
-        style,
-        [new_child_auto(20.0), new_child_auto(20.0)],
-    );
+    let mut root = LayoutNode::with_children(style, [new_child_auto(20.0), new_child_auto(20.0)]);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 
@@ -917,10 +905,7 @@ fn justify_content_space_evenly_distributes_space_evenly() {
         ],
     );
     style.justify_content = JustifyContent::SpaceEvenly;
-    let mut root = LayoutNode::with_children(
-        style,
-        [new_child_auto(20.0), new_child_auto(20.0)],
-    );
+    let mut root = LayoutNode::with_children(style, [new_child_auto(20.0), new_child_auto(20.0)]);
 
     LayoutEngine::layout(&mut root, 800.0, 600.0);
 

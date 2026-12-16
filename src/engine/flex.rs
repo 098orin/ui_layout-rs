@@ -195,7 +195,28 @@ impl LayoutEngine {
             }
             // Expand auto-size flex containers to fit their children.
             if node.style.size.width == LengthOrAuto::Auto {
+                let before_width = node
+                    .layout_box
+                    .iter()
+                    .next()
+                    .map(|m| m.content_box.width)
+                    .unwrap_or(0.0);
                 self.expand_auto_flex_width_to_children(node);
+                let after_width = node
+                    .layout_box
+                    .iter()
+                    .next()
+                    .map(|m| m.content_box.width)
+                    .unwrap_or(0.0);
+                // If the container grew (e.g. shrink-to-fit wrapped around its
+                // children), re-run flex child resolution so flex-grow items
+                // can expand into the newly available space.
+                if after_width > before_width {
+                    let mut base_ctx = base_ctx_for_children.clone();
+                    base_ctx.containing_block_width = Some(after_width);
+                    self.layout_flex_children(node, axis, intrinsic_pass, &base_ctx);
+                    self.position_flex_children(node, axis, ctx);
+                }
             }
             if node.style.size.height == LengthOrAuto::Auto {
                 self.expand_auto_flex_height_to_children(node);
@@ -1706,12 +1727,24 @@ impl LayoutEngine {
                         }
                     };
 
-                    let ctx_for_child = InternalLayoutContext {
+                    let mut ctx_for_child: InternalLayoutContext = InternalLayoutContext {
                         parent_assigned_border_width,
                         parent_assigned_border_height,
                         space: None,
                         ..*base_ctx_for_children
                     };
+                    ctx_for_child.containing_block_width =
+                        if matches!(axis, Axis::Horizontal) && line_cross_size.is_none() {
+                            Some(state.main_size)
+                        } else {
+                            base_ctx_for_children.containing_block_width
+                        };
+                    ctx_for_child.containing_block_height =
+                        if matches!(axis, Axis::Vertical) && line_cross_size.is_none() {
+                            Some(state.main_size)
+                        } else {
+                            base_ctx_for_children.containing_block_height
+                        };
 
                     let _ =
                         self.layout_node(child, &ctx_for_child, EMPTY_LINE_CONTEXT, intrinsic_pass);

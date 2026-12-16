@@ -1013,7 +1013,7 @@ impl std::hash::Hash for AspectRatio {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Style {
     pub display: Display,
 
@@ -1038,6 +1038,7 @@ pub struct Style {
     pub spacing: Spacing,
 
     pub line_height: Length,
+    pub font_size: f32,
 
     pub justify_items: JustifyItems,
     pub justify_content: JustifyContent,

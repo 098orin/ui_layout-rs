@@ -608,15 +608,15 @@ impl LayoutEngine {
         // through `pending_advance`, and its full height must not be reused as
         // the height of the next text line.
         if child_is_inline && child_node.style.display.inner() == Some(InnerDisplay::Flow) {
-            for line_box in child_node.layout_box.iter() {
-                // Inline (non-atomic) elements' vertical padding/border do not
-                // affect the line box height (CSS 2.1 §10.8); only the content
-                // (text) height contributes.
-                state.accum.max_inline_line_height = state
-                    .accum
-                    .max_inline_line_height
-                    .max(line_box.content_box.height);
-            }
+            // Inline (non-atomic) elements contribute their line-height to the
+            // line box, not their (possibly shrunk) box height.
+            let child_line_height = child_node
+                .style
+                .line_height
+                .resolve_with(None, self.viewport_width, self.viewport_height)
+                .unwrap_or(child_node.style.font_size * 1.2);
+            state.accum.max_inline_line_height =
+                state.accum.max_inline_line_height.max(child_line_height);
         }
 
         let (child_right, child_bottom) = compute_child_layout_extent(child_node);
@@ -1041,8 +1041,17 @@ impl LayoutEngine {
             let content_w = children_width.max(current_x);
             let content_h = if has_only_blocks {
                 children_height.max(max_inline_line_height)
-            } else {
+            } else if node.style.display.inner() == Some(InnerDisplay::FlowRoot) {
                 max_inline_line_height
+            } else {
+                // Non-replaced inline boxes use the font content area for their
+                // own height. The line height still drives the line box via
+                // max_inline_line_height of the parent.
+                if node.style.font_size > 0.0 {
+                    node.style.font_size
+                } else {
+                    max_inline_line_height
+                }
             };
 
             // An inline-block is an atomic inline-level flow root. Unlike a
